@@ -2883,29 +2883,38 @@ out:
  */
 #define DSI_CMD_WAIT_MS		1200
 
-static void dsi_cmd_wait_done(struct msm_dsi_host *msm_host)
+static bool dsi_cmd_wait_done(struct msm_dsi_host *msm_host)
 {
-	if (!wait_for_completion_timeout(&msm_host->dma_comp,
-					 msecs_to_jiffies(DSI_CMD_WAIT_MS))) {
-		u32 isr = dsi_read(msm_host, REG_DSI_INTR_CTRL);
+	u32 isr;
 
-		if (isr & DSI_IRQ_CMD_DMA_DONE) {
-			dsi_write(msm_host, REG_DSI_INTR_CTRL, isr);
-			pr_warn_once("DSI: cmd dma done but no irq\n");
-			return;
-		}
+	if (wait_for_completion_timeout(&msm_host->dma_comp,
+					msecs_to_jiffies(DSI_CMD_WAIT_MS)))
+		return true;
 
-		pr_warn_once("DSI: cmd dma done timeout\n");
+	isr = dsi_read(msm_host, REG_DSI_INTR_CTRL);
+	if (isr & DSI_IRQ_CMD_DMA_DONE) {
+		dsi_write(msm_host, REG_DSI_INTR_CTRL, isr);
+		pr_warn("DSI: cmd dma done but no irq\n");
+		return true;
 	}
+
+	/*
+	 * Neither the completion nor the status bit arrived, so this command
+	 * never reached the panel.  Tell the caller, which retries it.
+	 */
+	pr_warn("DSI: cmd dma done timeout\n");
+
+	return false;
 }
 
-void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
-				  u32 len)
+int msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
+				 u32 len)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 	const u32 *pkt = cfg_hnd->ops->tx_buf_get(msm_host);
 	u32 i, dwords = DIV_ROUND_UP(len, 4);
+	int ret = 0;
 
 	/*
 	 * Raise this controller's bus priority, as the factory does in its
@@ -2918,7 +2927,7 @@ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 		  DSI_VBIF_CTRL_PRIORITY__MASK);
 
 	if (IS_ERR(pkt))
-		return;
+		return PTR_ERR(pkt);
 
 	/*
 	 * The factory fetches panel commands from memory. The FIFO workaround
@@ -2955,7 +2964,11 @@ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 		/* base and length latched before the trigger is raised */
 		wmb();
 		dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
-		dsi_cmd_wait_done(msm_host);
+		if (!dsi_cmd_wait_done(msm_host)) {
+			ret = -ETIMEDOUT;
+			goto put_tx_buf;
+		}
+		ret = 0;
 		goto put_tx_buf;
 	}
 
@@ -2995,11 +3008,13 @@ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 	/* reset_cmd_fifo(), as the factory does right after the trigger. */
 	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
 
-	dsi_cmd_wait_done(msm_host);
+	ret = dsi_cmd_wait_done(msm_host) ? 0 : -ETIMEDOUT;
 
 put_tx_buf:
 	if (cfg_hnd->ops->tx_buf_put)
 		cfg_hnd->ops->tx_buf_put(msm_host);
+
+	return ret;
 }
 
 void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,

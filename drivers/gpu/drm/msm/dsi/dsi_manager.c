@@ -543,10 +543,12 @@ bool msm_dsi_manager_cmd_xfer_trigger(int id, u32 dma_base, u32 len)
 	if (IS_SYNC_NEEDED() && (id == DSI_0))
 		return false;
 
-	if (IS_SYNC_NEEDED() && msm_dsi0)
-		msm_dsi_host_cmd_xfer_commit(msm_dsi0->host, dma_base, len);
+	if (IS_SYNC_NEEDED() && msm_dsi0 &&
+	    msm_dsi_host_cmd_xfer_commit(msm_dsi0->host, dma_base, len))
+		return false;
 
-	msm_dsi_host_cmd_xfer_commit(host, dma_base, len);
+	if (msm_dsi_host_cmd_xfer_commit(host, dma_base, len))
+		return false;
 
 	return true;
 }
