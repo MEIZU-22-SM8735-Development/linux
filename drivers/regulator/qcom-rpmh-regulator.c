@@ -164,6 +164,12 @@ struct rpmh_vreg {
 	bool				bypassed;
 	int				voltage_selector;
 	unsigned int			mode;
+	struct regulator_dev		*rdev;
+	struct list_head		list;
+};
+
+struct rpmh_pmic {
+	struct list_head		vregs;
 };
 
 /**
@@ -206,6 +212,18 @@ static int rpmh_regulator_send_request(struct rpmh_vreg *vreg,
 					1);
 
 	return ret;
+}
+
+static int rpmh_regulator_cache_state(struct rpmh_vreg *vreg,
+				      enum rpmh_state state, u32 reg, u32 data)
+{
+	struct tcs_cmd cmd = {
+		.addr = vreg->addr + reg,
+		.data = data,
+		.wait = true,
+	};
+
+	return rpmh_write_async(vreg->dev, state, &cmd, 1);
 }
 
 static int _rpmh_regulator_vrm_set_voltage_sel(struct regulator_dev *rdev,
@@ -297,8 +315,12 @@ static int rpmh_regulator_set_enable_state(struct regulator_dev *rdev,
 	}
 
 	ret = rpmh_regulator_send_request(vreg, &cmd, enable);
-	if (!ret)
+	if (!ret) {
 		vreg->enabled = enable;
+		ret = rpmh_regulator_cache_state(vreg, RPMH_SLEEP_STATE,
+						 RPMH_REGULATOR_REG_ENABLE,
+						 enable);
+	}
 
 	return ret;
 }
@@ -313,6 +335,21 @@ static int rpmh_regulator_disable(struct regulator_dev *rdev)
 	return rpmh_regulator_set_enable_state(rdev, false);
 }
 
+static int rpmh_regulator_vrm_map_mode(struct rpmh_vreg *vreg,
+				       unsigned int mode, bool bypassed)
+{
+	int pmic_mode;
+
+	if (mode > REGULATOR_MODE_STANDBY)
+		return -EINVAL;
+
+	pmic_mode = vreg->hw_data->pmic_mode_map[mode];
+	if (pmic_mode < 0)
+		return pmic_mode;
+
+	return bypassed ? PMIC4_BOB_MODE_PASS : pmic_mode;
+}
+
 static int rpmh_regulator_vrm_set_mode_bypass(struct rpmh_vreg *vreg,
 					unsigned int mode, bool bypassed)
 {
@@ -324,19 +361,25 @@ static int rpmh_regulator_vrm_set_mode_bypass(struct rpmh_vreg *vreg,
 	/* See _rpmh_regulator_vrm_set_voltage_sel(); this does not fix the reset. */
 	cmd.wait = true;
 
-	if (mode > REGULATOR_MODE_STANDBY)
-		return -EINVAL;
-
-	pmic_mode = vreg->hw_data->pmic_mode_map[mode];
+	pmic_mode = rpmh_regulator_vrm_map_mode(vreg, mode, bypassed);
 	if (pmic_mode < 0)
 		return pmic_mode;
 
-	if (bypassed)
-		cmd.data = PMIC4_BOB_MODE_PASS;
-	else
-		cmd.data = pmic_mode;
+	cmd.data = pmic_mode;
 
 	return rpmh_regulator_send_request(vreg, &cmd, true);
+}
+
+static int rpmh_regulator_vrm_active_mode(struct rpmh_vreg *vreg)
+{
+	if (vreg->mode != REGULATOR_MODE_INVALID)
+		return rpmh_regulator_vrm_map_mode(vreg, vreg->mode,
+						   vreg->bypassed);
+
+	if (vreg->hw_data->pmic_mode_map[REGULATOR_MODE_FAST] >= 0)
+		return vreg->hw_data->pmic_mode_map[REGULATOR_MODE_FAST];
+
+	return vreg->hw_data->pmic_mode_map[REGULATOR_MODE_NORMAL];
 }
 
 static int rpmh_regulator_vrm_set_mode(struct regulator_dev *rdev,
@@ -552,6 +595,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg, struct device *dev,
 			node, ret);
 		return ret;
 	}
+	vreg->rdev = rdev;
 
 	dev_dbg(dev, "%pOFn regulator registered for RPMh resource %s @ 0x%05X\n",
 		node, rpmh_resource_name, vreg->addr);
@@ -1868,6 +1912,7 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	const struct rpmh_vreg_init_data *vreg_data;
+	struct rpmh_pmic *pmic;
 	struct rpmh_vreg *vreg;
 	const char *pmic_id;
 	int ret;
@@ -1882,6 +1927,12 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	pmic = devm_kzalloc(dev, sizeof(*pmic), GFP_KERNEL);
+	if (!pmic)
+		return -ENOMEM;
+	INIT_LIST_HEAD(&pmic->vregs);
+	platform_set_drvdata(pdev, pmic);
+
 	for_each_available_child_of_node_scoped(dev->of_node, node) {
 		vreg = devm_kzalloc(dev, sizeof(*vreg), GFP_KERNEL);
 		if (!vreg)
@@ -1891,10 +1942,109 @@ static int rpmh_regulator_probe(struct platform_device *pdev)
 						vreg_data);
 		if (ret < 0)
 			return ret;
+
+		list_add_tail(&vreg->list, &pmic->vregs);
 	}
 
 	return 0;
 }
+
+static int rpmh_regulator_set_suspend_state(struct rpmh_pmic *pmic, bool suspend)
+{
+	struct rpmh_vreg *vreg;
+	int ret;
+
+	list_for_each_entry(vreg, &pmic->vregs, list) {
+		const struct regulator_state *rstate;
+		int wake_en, sleep_en, wake_pmic, sleep_pmic;
+
+		if (!vreg->rdev || !vreg->rdev->constraints ||
+		    !vreg->rdev->constraints->initial_state)
+			continue;
+
+		rstate = &vreg->rdev->constraints->state_mem;
+
+		if ((rstate->enabled == DISABLE_IN_SUSPEND ||
+		     rstate->enabled == ENABLE_IN_SUSPEND) &&
+		    vreg->enabled != -EINVAL) {
+			wake_en = vreg->enabled > 0 ? 1 : 0;
+			sleep_en = (rstate->enabled == ENABLE_IN_SUSPEND) ? 1 : 0;
+			if (suspend) {
+				ret = rpmh_regulator_cache_state(vreg,
+						RPMH_WAKE_ONLY_STATE,
+						RPMH_REGULATOR_REG_ENABLE,
+						wake_en);
+				if (ret)
+					return ret;
+				ret = rpmh_regulator_cache_state(vreg,
+						RPMH_SLEEP_STATE,
+						RPMH_REGULATOR_REG_ENABLE,
+						sleep_en);
+				if (ret)
+					return ret;
+			} else {
+				ret = rpmh_regulator_cache_state(vreg,
+						RPMH_SLEEP_STATE,
+						RPMH_REGULATOR_REG_ENABLE,
+						wake_en);
+				if (ret)
+					return ret;
+			}
+		}
+
+		if (rstate->mode > 0) {
+			sleep_pmic = rpmh_regulator_vrm_map_mode(vreg,
+							rstate->mode,
+							vreg->bypassed);
+			wake_pmic = rpmh_regulator_vrm_active_mode(vreg);
+			if (sleep_pmic >= 0 && wake_pmic >= 0 &&
+			    sleep_pmic != wake_pmic) {
+				if (suspend) {
+					ret = rpmh_regulator_cache_state(vreg,
+						RPMH_WAKE_ONLY_STATE,
+						RPMH_REGULATOR_REG_VRM_MODE,
+						wake_pmic);
+					if (ret)
+						return ret;
+					ret = rpmh_regulator_cache_state(vreg,
+						RPMH_SLEEP_STATE,
+						RPMH_REGULATOR_REG_VRM_MODE,
+						sleep_pmic);
+					if (ret)
+						return ret;
+				} else {
+					ret = rpmh_regulator_cache_state(vreg,
+						RPMH_SLEEP_STATE,
+						RPMH_REGULATOR_REG_VRM_MODE,
+						wake_pmic);
+					if (ret)
+						return ret;
+				}
+			}
+		}
+	}
+
+	return 0;
+}
+
+static int rpmh_regulator_suspend_late(struct device *dev)
+{
+	struct rpmh_pmic *pmic = dev_get_drvdata(dev);
+
+	return rpmh_regulator_set_suspend_state(pmic, true);
+}
+
+static int rpmh_regulator_resume_early(struct device *dev)
+{
+	struct rpmh_pmic *pmic = dev_get_drvdata(dev);
+
+	return rpmh_regulator_set_suspend_state(pmic, false);
+}
+
+static const struct dev_pm_ops rpmh_regulator_pm_ops = {
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(rpmh_regulator_suspend_late,
+				     rpmh_regulator_resume_early)
+};
 
 static const struct of_device_id __maybe_unused rpmh_regulator_match_table[] = {
 	{
@@ -2066,6 +2216,7 @@ static struct platform_driver rpmh_regulator_driver = {
 		.name = "qcom-rpmh-regulator",
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.of_match_table	= of_match_ptr(rpmh_regulator_match_table),
+		.pm = &rpmh_regulator_pm_ops,
 	},
 	.probe = rpmh_regulator_probe,
 };
