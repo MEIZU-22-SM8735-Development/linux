@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/usb/typec_mux.h>
@@ -342,6 +343,8 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 		pmic_glink_ucsi_write_ack(ucsi, data, len);
 		break;
 	case UC_UCSI_USBC_NOTIFY_IND:
+		if (device_may_wakeup(ucsi->dev))
+			pm_wakeup_dev_event(ucsi->dev, 500, true);
 		schedule_work(&ucsi->notify_work);
 		break;
 	}
@@ -458,6 +461,7 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	if (IS_ERR(ucsi->client))
 		return PTR_ERR(ucsi->client);
 
+	device_init_wakeup(dev, true);
 	pmic_glink_client_register(ucsi->client);
 
 	return 0;
@@ -469,6 +473,7 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 
 	/* Unregister first to stop having read & writes */
 	ucsi_unregister(ucsi->ucsi);
+	device_init_wakeup(&adev->dev, false);
 }
 
 static const struct auxiliary_device_id pmic_glink_ucsi_id_table[] = {

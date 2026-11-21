@@ -7922,7 +7922,9 @@ module_exit(dwc3_msm_exit);
  * CONFIG_ANDROID_USB_CONFIGFS_UEVENT, which mainline does not have). They are
  * only wired into dev_pm_ops, so returning "no objection" is correct.
  */
+#ifndef CONFIG_PM_SLEEP
 static void dwc3_host_complete(struct device *dev) { }
 static int dwc3_host_prepare(struct device *dev) { return 0; }
 static int dwc3_core_prepare(struct device *dev) { return 0; }
 static void dwc3_core_complete(struct device *dev) { }
+#endif

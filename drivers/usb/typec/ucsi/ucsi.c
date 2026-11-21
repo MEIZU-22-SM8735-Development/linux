@@ -1373,6 +1373,7 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 		u_role = USB_ROLE_NONE;
 
 	if (!(u_role == USB_ROLE_NONE &&
+	      UCSI_CONSTAT(con, CONNECTED) &&
 	      device_property_read_bool(con->ucsi->dev,
 					 "qcom,keep-usb-device-role"))) {
 		ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
@@ -1970,6 +1971,7 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 		u_role = USB_ROLE_NONE;
 
 	if (!(u_role == USB_ROLE_NONE &&
+	      UCSI_CONSTAT(con, CONNECTED) &&
 	      device_property_read_bool(ucsi->dev,
 					 "qcom,keep-usb-device-role"))) {
 		ret = usb_role_switch_set_role(con->usb_role_sw, u_role);

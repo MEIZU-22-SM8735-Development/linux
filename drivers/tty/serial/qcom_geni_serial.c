@@ -137,6 +137,7 @@ struct qcom_geni_serial_port {
 	dma_addr_t tx_dma_addr;
 	dma_addr_t rx_dma_addr;
 	bool setup;
+	bool suspended_resources_off;
 	unsigned long poll_timeout_us;
 	unsigned long clk_rate;
 	void *rx_buf;
@@ -1984,6 +1985,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+	int ret;
 
 	/*
 	 * This is done so we can hit the lowest possible state in suspend
@@ -1993,7 +1995,23 @@ static int qcom_geni_serial_suspend(struct device *dev)
 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
 		geni_icc_set_bw(&port->se);
 	}
-	return uart_suspend_port(private_data->drv, uport);
+	ret = uart_suspend_port(private_data->drv, uport);
+	if (ret)
+		return ret;
+
+	/*
+	 * serdev consumers (such as Bluetooth) keep a runtime PM reference
+	 * across system suspend, preventing uart_change_pm(OFF) from turning
+	 * off the SE clock and interconnects. Drop them after port shutdown.
+	 */
+	if (uport->suspended && !pm_runtime_status_suspended(dev) &&
+	    port->dev_data->power_state) {
+		ret = port->dev_data->power_state(uport, false);
+		if (!ret)
+			port->suspended_resources_off = true;
+	}
+
+	return ret;
 }
 
 static int qcom_geni_serial_resume(struct device *dev)
@@ -2002,6 +2020,13 @@ static int qcom_geni_serial_resume(struct device *dev)
 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
 	struct uart_port *uport = &port->uport;
 	struct qcom_geni_private_data *private_data = uport->private_data;
+
+	if (port->suspended_resources_off && port->dev_data->power_state) {
+		ret = port->dev_data->power_state(uport, true);
+		if (ret)
+			return ret;
+		port->suspended_resources_off = false;
+	}
 
 	ret = uart_resume_port(private_data->drv, uport);
 	if (uart_console(uport)) {

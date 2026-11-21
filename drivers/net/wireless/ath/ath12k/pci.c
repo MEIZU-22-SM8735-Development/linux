@@ -1470,7 +1470,10 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 	ath12k_pci_msi_disable(ab_pci);
 	ath12k_mhi_stop(ab_pci, is_suspend);
 	clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
-	ath12k_pci_sw_reset(ab_pci->ab, false);
+	if (!is_suspend)
+		ath12k_pci_sw_reset(ab_pci->ab, false);
+	else
+		ath12k_pci_write32(ab_pci->ab, PCIE_SOC_WAKE_PCIE_LOCAL_REG, 0);
 }
 
 static int ath12k_pci_panic_handler(struct ath12k_base *ab)
