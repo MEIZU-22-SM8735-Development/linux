@@ -121,6 +121,7 @@ struct msm_dsi_phy {
 	bool pll_on;
 
 	struct clk_hw_onecell_data *provided_clocks;
+	struct clk *ahb_clk;
 
 	bool state_saved;
 };

@@ -84,6 +84,8 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	 * shutdown will be successful.
 	 */
 	if (ddev->registered) {
+		if (priv->kms)
+			msm_drm_kms_cancel_client_setup(dev);
 		drm_dev_unregister(ddev);
 		if (priv->kms)
 			msm_drm_kms_unregister(dev);
@@ -1068,6 +1070,8 @@ int msm_drv_probe(struct device *master_dev,
 
 	priv->kms = kms;
 	priv->kms_init = kms_init;
+	if (kms)
+		msm_drm_kms_init_client_setup(kms);
 	dev_set_drvdata(master_dev, priv);
 
 	/* Add mdp components if we have KMS. */

@@ -1588,6 +1588,7 @@ static struct platform_driver dpu_driver = {
 		.name = "msm_dpu",
 		.of_match_table = dpu_dt_match,
 		.pm = &dpu_pm_ops,
+		.sync_state = msm_drm_kms_display_synced,
 	},
 };
 

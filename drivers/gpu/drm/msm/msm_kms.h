@@ -10,6 +10,7 @@
 
 #include <linux/clk.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include "msm_drv.h"
 
@@ -169,6 +170,11 @@ struct msm_kms {
 	struct msm_pending_timer pending_timers[MAX_CRTCS];
 
 	struct workqueue_struct *wq;
+	struct work_struct client_setup_work;
+	/* Serialize DRM registration, display sync and client work cancellation. */
+	struct mutex client_setup_lock;
+	bool client_kms_ready;
+	bool client_display_synced;
 	struct msm_drm_thread event_thread[MAX_CRTCS];
 };
 
@@ -215,7 +221,10 @@ static inline void msm_kms_destroy(struct msm_kms *kms)
 		for_each_if (drm_crtc_mask(crtc) & (crtc_mask))
 
 int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv);
+void msm_drm_kms_init_client_setup(struct msm_kms *kms);
 void msm_drm_kms_post_init(struct device *dev);
+void msm_drm_kms_cancel_client_setup(struct device *dev);
+void msm_drm_kms_display_synced(struct device *dev);
 void msm_drm_kms_unregister(struct device *dev);
 void msm_drm_kms_uninit(struct device *dev);
 
@@ -227,6 +236,14 @@ static inline int msm_drm_kms_init(struct device *dev, const struct drm_driver *
 }
 
 static inline void msm_drm_kms_post_init(struct device *dev)
+{
+}
+
+static inline void msm_drm_kms_init_client_setup(struct msm_kms *kms)
+{
+}
+
+static inline void msm_drm_kms_cancel_client_setup(struct device *dev)
 {
 }
 

@@ -7,7 +7,7 @@
 
 #include <linux/aperture.h>
 #include <linux/kthread.h>
-#include <linux/meizu-m2582.h>
+#include <linux/of.h>
 #include <linux/sched/mm.h>
 #include <uapi/linux/sched/types.h>
 
@@ -264,6 +264,42 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 	return vm;
 }
 
+static void msm_drm_kms_setup_client_work(struct work_struct *work)
+{
+	struct msm_kms *kms = container_of(work, struct msm_kms, client_setup_work);
+
+	drm_client_setup(kms->dev, NULL);
+}
+
+void msm_drm_kms_init_client_setup(struct msm_kms *kms)
+{
+	mutex_init(&kms->client_setup_lock);
+	INIT_WORK(&kms->client_setup_work, msm_drm_kms_setup_client_work);
+}
+
+void msm_drm_kms_display_synced(struct device *dev)
+{
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
+	struct msm_kms *kms = priv->kms;
+
+	mutex_lock(&kms->client_setup_lock);
+	kms->client_display_synced = true;
+	if (kms->client_kms_ready)
+		schedule_work(&kms->client_setup_work);
+	mutex_unlock(&kms->client_setup_lock);
+}
+
+void msm_drm_kms_cancel_client_setup(struct device *dev)
+{
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
+	struct msm_kms *kms = priv->kms;
+
+	mutex_lock(&kms->client_setup_lock);
+	kms->client_kms_ready = false;
+	mutex_unlock(&kms->client_setup_lock);
+	cancel_work_sync(&kms->client_setup_work);
+}
+
 void msm_drm_kms_unregister(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -421,8 +457,10 @@ void msm_kms_shutdown(struct platform_device *pdev)
 	 * msm_drm_init, drm_dev->registered is used as an indicator that the
 	 * shutdown will be successful.
 	 */
-	if (drm && drm->registered && priv->kms)
+	if (drm && drm->registered && priv->kms) {
+		msm_drm_kms_cancel_client_setup(&pdev->dev);
 		drm_atomic_helper_shutdown(drm);
+	}
 }
 
 void msm_drm_kms_post_init(struct device *dev)
@@ -430,7 +468,24 @@ void msm_drm_kms_post_init(struct device *dev)
 	struct platform_device *pdev = to_platform_device(dev);
 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
+	struct msm_kms *kms = priv->kms;
 
 	drm_kms_helper_poll_init(ddev);
+	/*
+	 * On M2582, the first DSI command DMA can stall if the initial
+	 * modeset runs before display state synchronization. Start the
+	 * client only after both DRM registration and the DPU sync_state.
+	 */
+	if (IS_ENABLED(CONFIG_DRM_CLIENT_SETUP) &&
+	    of_machine_is_compatible("meizu,m2582") &&
+	    of_device_is_compatible(dev->of_node, "qcom,tuna-dpu")) {
+		mutex_lock(&kms->client_setup_lock);
+		kms->client_kms_ready = true;
+		if (kms->client_display_synced)
+			schedule_work(&kms->client_setup_work);
+		mutex_unlock(&kms->client_setup_lock);
+		return;
+	}
+
 	drm_client_setup(ddev, NULL);
 }
