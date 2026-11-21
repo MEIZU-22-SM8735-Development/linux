@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * M2582 CDSP (Compute DSP) remoteproc wiring; matches the factory runtime DT
+ * and tuna_cdsp_resource in qcom_q6v5_pas.c.  auto_boot is off so userspace
+ * loads cdsp.mdt/cdsp_dtb.mdt once /lib/firmware is mounted.
+ */
+
+&remoteproc_cdsp {
+	status = "okay";
+
+	m2582,feature = "cdsp";
+
+	firmware-name = "qcom/tuna/cdsp.mdt", "qcom/tuna/cdsp_dtb.mdt";
+
+	power-domains = <&rpmhpd RPMHPD_CX>,
+			<&rpmhpd RPMHPD_MXC>,
+			<&rpmhpd RPMHPD_NSP>;
+	power-domain-names = "cx", "mxc", "nsp";
+
+	memory-region = <&cdsp_mem>, <&cdsp_dtb_mem>, <&global_sync_mem>;
+};

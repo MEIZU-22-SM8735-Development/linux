@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+
 /*
  * Shared WCN7750 rails. Voltages are the M2582 runtime DT's WLAN/BT
  * consumer minima, not the lower idle values of the regulator nodes.
@@ -13,6 +15,10 @@
 			/* FTSMPS525 rounds the vendor's 1863 mV minimum to 1864. */
 			regulator-max-microvolt = <1864000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_RET>;
+			};
 		};
 
 		vreg_s2b: smps2 {
@@ -21,6 +27,10 @@
 			regulator-min-microvolt = <1316000>;
 			regulator-max-microvolt = <1316000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_RET>;
+			};
 		};
 
 		vreg_s3b: smps3 {
@@ -29,6 +39,10 @@
 			regulator-min-microvolt = <976000>;
 			regulator-max-microvolt = <976000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_RET>;
+			};
 		};
 	};
 
@@ -43,6 +57,10 @@
 			regulator-min-microvolt = <940000>;
 			regulator-max-microvolt = <940000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_RET>;
+			};
 		};
 
 		vreg_l2g: ldo2 {
@@ -50,6 +68,10 @@
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
 		};
 
 		vreg_l3g: ldo3 {
@@ -57,6 +79,10 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
 		};
 	};
 };

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 /*
  * Meizu 22 (M2582) -- PMXR2230 regulators through the upstream RPMh driver.
  *
@@ -23,22 +25,83 @@
 		compatible = "qcom,pmxr2230-rpmh-regulators";
 		qcom,pmic-id = "b";
 
-		vreg_ldob2: ldo2  { regulator-name = "ldob2";  regulator-min-microvolt = <880000>;  regulator-max-microvolt = <925000>;  regulator-always-on; };
-		vreg_ldob3: ldo3  { regulator-name = "ldob3";  regulator-min-microvolt = <880000>;  regulator-max-microvolt = <950000>;  regulator-always-on; };
-		vreg_ldob4: ldo4  { regulator-name = "ldob4";  regulator-min-microvolt = <1200000>; regulator-max-microvolt = <1200000>; regulator-always-on; };
+		vreg_ldob2: ldo2  {
+			regulator-name = "ldob2";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <925000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob3: ldo3  {
+			regulator-name = "ldob3";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <950000>;
+			regulator-always-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
+		};
+		vreg_ldob4: ldo4  {
+			regulator-name = "ldob4";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
 		/*
 		 * At the bootloader's value on purpose, so registration writes nothing
 		 * (the core skips a write when the target is already satisfied) and the
 		 * runtime path can be exercised on its own. See the test hook at the
 		 * bottom of qcom-rpmh-regulator.c.
 		 */
-		vreg_ldob5: ldo5  { regulator-name = "ldob5";  regulator-min-microvolt = <1200000>; regulator-max-microvolt = <1200000>; regulator-always-on; };
-		vreg_ldob7: ldo7  { regulator-name = "ldob7";  regulator-min-microvolt = <1800000>; regulator-max-microvolt = <1800000>; regulator-always-on; };
-		vreg_ldob8: ldo8  { regulator-name = "ldob8";  regulator-min-microvolt = <1800000>; regulator-max-microvolt = <1800000>; };
-		vreg_ldob11: ldo11 { regulator-name = "ldob11"; regulator-min-microvolt = <1800000>; regulator-max-microvolt = <1800000>; regulator-always-on; };
-		vreg_ldob12: ldo12 { regulator-name = "ldob12"; regulator-min-microvolt = <2504000>; regulator-max-microvolt = <3300000>; regulator-always-on; };
-		vreg_ldob17: ldo17 { regulator-name = "ldob17"; regulator-min-microvolt = <2700000>; regulator-max-microvolt = <3544000>; regulator-always-on; };
-		vreg_ldob19: ldo19 { regulator-name = "ldob19"; regulator-min-microvolt = <3000000>; regulator-max-microvolt = <3544000>; };
+		vreg_ldob5: ldo5  {
+			regulator-name = "ldob5";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob7: ldo7  {
+			regulator-name = "ldob7";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob8: ldo8  {
+			regulator-name = "ldob8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob11: ldo11 {
+			regulator-name = "ldob11";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob12: ldo12 {
+			regulator-name = "ldob12";
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob17: ldo17 {
+			regulator-name = "ldob17";
+			regulator-min-microvolt = <2700000>;
+			regulator-max-microvolt = <3544000>;
+			regulator-always-on;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
+		vreg_ldob19: ldo19 {
+			regulator-name = "ldob19";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3544000>;
+			regulator-state-mem { regulator-off-in-suspend; };
+		};
 
 		/*
 		 * The touchscreen's analogue supply.  From the factory device
@@ -47,7 +110,15 @@
 		 * and max 0x33e140 (3400000).  Not always-on: the driver enables
 		 * and disables it with the panel.
 		 */
-		vreg_ldob22: ldo22 { regulator-name = "ldob22"; regulator-min-microvolt = <2700000>; regulator-max-microvolt = <3400000>; };
+		vreg_ldob22: ldo22 {
+			regulator-name = "ldob22";
+			regulator-min-microvolt = <2700000>;
+			regulator-max-microvolt = <3400000>;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
+		};
 	};
 
 	/*
@@ -62,6 +133,14 @@
 		compatible = "qcom,pm8550vs-rpmh-regulators";
 		qcom,pmic-id = "d";
 
-		vreg_ldod1: ldo1 { regulator-name = "ldod1"; regulator-min-microvolt = <1710000>; regulator-max-microvolt = <1950000>; };
+		vreg_ldod1: ldo1 {
+			regulator-name = "ldod1";
+			regulator-min-microvolt = <1710000>;
+			regulator-max-microvolt = <1950000>;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
+		};
 	};
 };

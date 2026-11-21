@@ -57,7 +57,12 @@
 			reg = <0 0x0>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
+			cpu-idle-states = <&gold_off_cl0 &gold_rail_off_cl0>;
+			power-domains = <&cpu_pd0>;
+			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 		};
 		cpu1: cpu@100 {
 			device_type = "cpu";
@@ -65,7 +70,12 @@
 			reg = <0 0x100>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
+			cpu-idle-states = <&gold_off_cl0 &gold_rail_off_cl0>;
+			power-domains = <&cpu_pd1>;
+			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 0>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <100>;
 		};
 		cpu2: cpu@200 {
 			device_type = "cpu";
@@ -73,7 +83,12 @@
 			reg = <0 0x200>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
-			qcom,freq-domain = <&cpufreq_hw 0>;
+			cpu-idle-states = <&gold_off_cl1 &gold_rail_off_cl1>;
+			power-domains = <&cpu_pd2>;
+			power-domain-names = "psci";
+			qcom,freq-domain = <&cpufreq_hw 3>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <121>;
 		};
 		cpu3: cpu@300 {
 			device_type = "cpu";
@@ -81,7 +96,12 @@
 			reg = <0 0x300>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
-			qcom,freq-domain = <&cpufreq_hw 0>;
+			cpu-idle-states = <&gold_off_cl1 &gold_rail_off_cl1>;
+			power-domains = <&cpu_pd3>;
+			power-domain-names = "psci";
+			qcom,freq-domain = <&cpufreq_hw 3>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <121>;
 		};
 		cpu4: cpu@400 {
 			device_type = "cpu";
@@ -89,7 +109,12 @@
 			reg = <0 0x400>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
-			qcom,freq-domain = <&cpufreq_hw 1>;
+			cpu-idle-states = <&gold_off_cl1 &gold_rail_off_cl1>;
+			power-domains = <&cpu_pd4>;
+			power-domain-names = "psci";
+			qcom,freq-domain = <&cpufreq_hw 3>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <121>;
 		};
 		cpu5: cpu@500 {
 			device_type = "cpu";
@@ -97,7 +122,12 @@
 			reg = <0 0x500>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
+			cpu-idle-states = <&gold_off_cl2 &gold_rail_off_cl2>;
+			power-domains = <&cpu_pd5>;
+			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 1>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <121>;
 		};
 		cpu6: cpu@600 {
 			device_type = "cpu";
@@ -105,7 +135,12 @@
 			reg = <0 0x600>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
+			cpu-idle-states = <&gold_off_cl2 &gold_rail_off_cl2>;
+			power-domains = <&cpu_pd6>;
+			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 1>;
+			capacity-dmips-mhz = <1024>;
+			dynamic-power-coefficient = <121>;
 		};
 		cpu7: cpu@700 {
 			device_type = "cpu";
@@ -113,11 +148,215 @@
 			reg = <0 0x700>;
 			enable-method = "psci";
 			#cooling-cells = <2>;
+			cpu-idle-states = <&gold_plus_off &gold_plus_rail_off>;
+			power-domains = <&cpu_pd7>;
+			power-domain-names = "psci";
 			qcom,freq-domain = <&cpufreq_hw 2>;
+			capacity-dmips-mhz = <1157>;
+			dynamic-power-coefficient = <295>;
+		};
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+				core1 {
+					cpu = <&cpu1>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu2>;
+				};
+				core1 {
+					cpu = <&cpu3>;
+				};
+				core2 {
+					cpu = <&cpu4>;
+				};
+			};
+
+			cluster2 {
+				core0 {
+					cpu = <&cpu5>;
+				};
+				core1 {
+					cpu = <&cpu6>;
+				};
+			};
+
+			cluster3 {
+				core0 {
+					cpu = <&cpu7>;
+				};
+			};
+		};
+
+		idle-states {
+			entry-method = "psci";
+
+			gold_off_cl0: gold-cluster0-c3 {
+				compatible = "arm,idle-state";
+				idle-state-name = "pc";
+				entry-latency-us = <400>;
+				exit-latency-us = <1100>;
+				min-residency-us = <4011>;
+				arm,psci-suspend-param = <0x40000003>;
+				local-timer-stop;
+			};
+
+			gold_rail_off_cl0: gold-cluster0-c4 {
+				compatible = "arm,idle-state";
+				idle-state-name = "rail-pc";
+				entry-latency-us = <550>;
+				exit-latency-us = <1050>;
+				min-residency-us = <7951>;
+				arm,psci-suspend-param = <0x40000004>;
+				local-timer-stop;
+			};
+
+			gold_off_cl1: gold-cluster1-c3 {
+				compatible = "arm,idle-state";
+				idle-state-name = "pc";
+				entry-latency-us = <400>;
+				exit-latency-us = <1100>;
+				min-residency-us = <4011>;
+				arm,psci-suspend-param = <0x40000003>;
+				local-timer-stop;
+			};
+
+			gold_rail_off_cl1: gold-cluster1-c4 {
+				compatible = "arm,idle-state";
+				idle-state-name = "rail-pc";
+				entry-latency-us = <550>;
+				exit-latency-us = <1050>;
+				min-residency-us = <7951>;
+				arm,psci-suspend-param = <0x40000004>;
+				local-timer-stop;
+			};
+
+			gold_off_cl2: gold-cluster2-c3 {
+				compatible = "arm,idle-state";
+				idle-state-name = "pc";
+				entry-latency-us = <400>;
+				exit-latency-us = <1100>;
+				min-residency-us = <4011>;
+				arm,psci-suspend-param = <0x40000003>;
+				local-timer-stop;
+			};
+
+			gold_rail_off_cl2: gold-cluster2-c4 {
+				compatible = "arm,idle-state";
+				idle-state-name = "rail-pc";
+				entry-latency-us = <550>;
+				exit-latency-us = <1050>;
+				min-residency-us = <7951>;
+				arm,psci-suspend-param = <0x40000004>;
+				local-timer-stop;
+			};
+
+			gold_plus_off: gold-plus-c3 {
+				compatible = "arm,idle-state";
+				idle-state-name = "pc";
+				entry-latency-us = <450>;
+				exit-latency-us = <1200>;
+				min-residency-us = <6230>;
+				arm,psci-suspend-param = <0x40000003>;
+				local-timer-stop;
+			};
+
+			gold_plus_rail_off: gold-plus-cluster3-c4 {
+				compatible = "arm,idle-state";
+				idle-state-name = "rail-pc";
+				entry-latency-us = <500>;
+				exit-latency-us = <1350>;
+				min-residency-us = <7480>;
+				arm,psci-suspend-param = <0x40000004>;
+				local-timer-stop;
+			};
+		};
+
+		domain-idle-states {
+			cluster_pwr_dn: cluster-d4 {
+				compatible = "domain-idle-state";
+				idle-state-name = "l3-off";
+				entry-latency-us = <750>;
+				exit-latency-us = <2350>;
+				min-residency-us = <9144>;
+				arm,psci-suspend-param = <0x41000044>;
+			};
+
+			cx_ret: cx-ret {
+				compatible = "domain-idle-state";
+				idle-state-name = "cx-ret";
+				entry-latency-us = <1561>;
+				exit-latency-us = <2801>;
+				min-residency-us = <8550>;
+				arm,psci-suspend-param = <0x41001344>;
+			};
+
+			apss_off: cluster-e3 {
+				compatible = "domain-idle-state";
+				idle-state-name = "llcc-off";
+				entry-latency-us = <2800>;
+				exit-latency-us = <4400>;
+				min-residency-us = <10150>;
+				arm,psci-suspend-param = <0x4100b344>;
+			};
 		};
 	};
 
-	psci { compatible = "arm,psci-1.0"; method = "smc"; };
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+
+		cpu_pd0: power-domain-cpu0 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd1: power-domain-cpu1 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd2: power-domain-cpu2 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd3: power-domain-cpu3 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd4: power-domain-cpu4 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd5: power-domain-cpu5 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd6: power-domain-cpu6 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cpu_pd7: power-domain-cpu7 {
+			#power-domain-cells = <0>;
+			power-domains = <&cluster_pd>;
+		};
+
+		cluster_pd: power-domain-cluster {
+			#power-domain-cells = <0>;
+			domain-idle-states = <&cluster_pwr_dn &cx_ret &apss_off>;
+		};
+	};
 	firmware { scm: scm { compatible = "qcom,scm"; }; };
 	pmu { compatible = "arm,armv8-pmuv3"; interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_HIGH>; };
 	timer {
@@ -137,6 +376,64 @@
 		ranges = <0 0 0 0 0x10 0>;
 		dma-ranges = <0 0 0 0 0x10 0>;
 
+		memtimer: timer@17420000 {
+			compatible = "arm,armv7-timer-mem";
+			reg = <0 0x17420000 0 0x1000>;
+			#address-cells = <2>;
+			#size-cells = <1>;
+			ranges = <0 0 0 0 0x20000000>;
+
+			frame@17421000 {
+				frame-number = <0>;
+				interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>,
+					     <GIC_SPI 6 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x17421000 0x1000>,
+				      <0 0x17422000 0x1000>;
+			};
+
+			frame@17423000 {
+				frame-number = <1>;
+				interrupts = <GIC_SPI 9 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x17423000 0x1000>;
+				status = "disabled";
+			};
+
+			frame@17425000 {
+				frame-number = <2>;
+				interrupts = <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x17425000 0x1000>;
+				status = "disabled";
+			};
+
+			frame@17427000 {
+				frame-number = <3>;
+				interrupts = <GIC_SPI 11 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x17427000 0x1000>;
+				status = "disabled";
+			};
+
+			frame@17429000 {
+				frame-number = <4>;
+				interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x17429000 0x1000>;
+				status = "disabled";
+			};
+
+			frame@1742b000 {
+				frame-number = <5>;
+				interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x1742b000 0x1000>;
+				status = "disabled";
+			};
+
+			frame@1742d000 {
+				frame-number = <6>;
+				interrupts = <GIC_SPI 14 IRQ_TYPE_LEVEL_HIGH>;
+				reg = <0 0x1742d000 0x1000>;
+				status = "disabled";
+			};
+		};
+
 		gcc: clock-controller@100000 {
 			compatible = "qcom,tuna-gcc";
 			reg = <0 0x00100000 0 0x1f4200>;
@@ -146,7 +443,7 @@
 			clock-names = "bi_tcxo", "sleep_clk", "ufs_phy_rx_symbol_0_clk",
 				      "ufs_phy_rx_symbol_1_clk", "ufs_phy_tx_symbol_0_clk",
 				      "usb3_phy_wrapper_gcc_usb30_pipe_clk";
-			power-domains = <&rpmhpd RPMHPD_CX>, <&rpmhpd RPMHPD_MX>;
+			power-domains = <&rpmhpd RPMHPD_CX_AO>, <&rpmhpd RPMHPD_MX_AO>;
 			required-opps = <&rpmhpd_opp_nom>, <&rpmhpd_opp_nom>;
 			#clock-cells = <1>;
 			#reset-cells = <1>;
@@ -176,6 +473,12 @@
 			mboxes = <&ipcc_mproc 0 0>;
 			#power-domain-cells = <1>;
 			#clock-cells = <0>;
+		};
+
+		sram@c3f0000 {
+			compatible = "qcom,rpmh-stats";
+			reg = <0 0x0c3f0000 0 0x400>;
+			qcom,qmp = <&aoss_qmp>;
 		};
 
 		/*
@@ -253,6 +556,17 @@
 
 			smp2p_adsp_in: slave-kernel {
 				qcom,entry-name = "slave-kernel";
+				interrupt-controller;
+				#interrupt-cells = <2>;
+			};
+
+			sleepstate_smp2p_out: sleepstate {
+				qcom,entry-name = "sleepstate";
+				#qcom,smem-state-cells = <1>;
+			};
+
+			sleepstate_smp2p_in: sleepstate-see {
+				qcom,entry-name = "sleepstate_see";
 				interrupt-controller;
 				#interrupt-cells = <2>;
 			};
@@ -336,6 +650,70 @@
 				pmic_glink_log_rpmsg: pmic-glink-log-rpmsg {
 					qcom,glink-channels = "PMIC_LOGS_ADSP_APPS";
 				};
+			};
+		};
+
+		smp2p_cdsp: smp2p-cdsp {
+			compatible = "qcom,smp2p";
+			m2582,feature = "cdsp-smp2p";
+
+			interrupts-extended = <&ipcc_mproc IPCC_CLIENT_CDSP
+					       IPCC_MPROC_SIGNAL_SMP2P
+					       IRQ_TYPE_EDGE_RISING>;
+			mboxes = <&ipcc_mproc IPCC_CLIENT_CDSP
+				  IPCC_MPROC_SIGNAL_SMP2P>;
+
+			qcom,smem = <94>, <432>;
+			qcom,local-pid = <0>;
+			qcom,remote-pid = <5>;
+
+			smp2p_cdsp_out: master-kernel {
+				qcom,entry-name = "master-kernel";
+				#qcom,smem-state-cells = <1>;
+			};
+
+			smp2p_cdsp_in: slave-kernel {
+				qcom,entry-name = "slave-kernel";
+				interrupt-controller;
+				#interrupt-cells = <2>;
+			};
+		};
+
+		remoteproc_cdsp: remoteproc@32300000 {
+			compatible = "qcom,tuna-cdsp-pas";
+			reg = <0 0x32300000 0 0x10000>;
+
+			interrupts-extended = <&intc GIC_SPI 578 IRQ_TYPE_EDGE_RISING>,
+					      <&smp2p_cdsp_in 0 IRQ_TYPE_EDGE_RISING>,
+					      <&smp2p_cdsp_in 2 IRQ_TYPE_EDGE_RISING>,
+					      <&smp2p_cdsp_in 1 IRQ_TYPE_EDGE_RISING>,
+					      <&smp2p_cdsp_in 3 IRQ_TYPE_EDGE_RISING>,
+					      <&smp2p_cdsp_in 7 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "wdog", "fatal", "handover", "ready",
+					  "stop-ack", "shutdown-ack";
+
+			clocks = <&rpmhcc RPMH_CXO_CLK>;
+			clock-names = "xo";
+
+			interconnects = <&nsp_noc MASTER_CDSP_PROC QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+
+			qcom,qmp = <&aoss_qmp>;
+
+			qcom,smem-states = <&smp2p_cdsp_out 0>;
+			qcom,smem-state-names = "stop";
+
+			status = "disabled";
+
+			remoteproc_cdsp_glink: glink-edge {
+				interrupts-extended = <&ipcc_mproc IPCC_CLIENT_CDSP
+						       IPCC_MPROC_SIGNAL_GLINK_QMP
+						       IRQ_TYPE_EDGE_RISING>;
+				mboxes = <&ipcc_mproc IPCC_CLIENT_CDSP
+					  IPCC_MPROC_SIGNAL_GLINK_QMP>;
+
+				label = "cdsp";
+				qcom,remote-pid = <5>;
 			};
 		};
 
@@ -884,8 +1262,9 @@
 			compatible = "qcom,cpufreq-epss";
 			reg = <0 0x17d91000 0 0x1000>,
 			      <0 0x17d92000 0 0x1000>,
-			      <0 0x17d93000 0 0x1000>;
-			reg-names = "freq-domain0", "freq-domain1", "freq-domain2";
+			      <0 0x17d93000 0 0x1000>,
+			      <0 0x17d94000 0 0x1000>;
+			reg-names = "freq-domain0", "freq-domain1", "freq-domain2", "freq-domain3";
 
 			/*
 			 * "xo" must be the divided 19.2 MHz clock, not RPMH_CXO_CLK
@@ -903,8 +1282,9 @@
 
 			interrupts = <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>,
-				     <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH>;
-			interrupt-names = "dcvsh-irq-0", "dcvsh-irq-1", "dcvsh-irq-2";
+				     <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 738 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "dcvsh-irq-0", "dcvsh-irq-1", "dcvsh-irq-2", "dcvsh-irq-3";
 
 			#freq-domain-cells = <1>;
 		};
@@ -915,6 +1295,7 @@
 			reg-names = "drv-0", "drv-1", "drv-2";
 			interrupts = <GIC_SPI 3 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 4 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,drv-id = <2>;
+			power-domains = <&cluster_pd>;
 			qcom,tcs-offset = <0xd00>;
 			qcom,tcs-config = <ACTIVE_TCS 3>, <SLEEP_TCS 2>, <WAKE_TCS 2>, <CONTROL_TCS 0>;
 			label = "apps_rsc";
@@ -1151,5 +1532,27 @@
 			#interconnect-cells = <2>;
 			qcom,bcm-voters = <&apps_bcm_voter>;
 		};
+
+		nsp_noc: interconnect@320c0000 {
+			compatible = "qcom,tuna-nsp-noc";
+			reg = <0 0x320c0000 0 0xe080>;
+			#interconnect-cells = <2>;
+			qcom,bcm-voters = <&apps_bcm_voter>;
+		};
+	};
+
+	/*
+	 * APSS <-> ADSP sleep handshake.  The two directions use different bits
+	 * and the vendor tree says so with different numbers: the outbound
+	 * "sleepstate" entry is bit 12 (the vendor module writes 0x1000 no
+	 * matter what its DT specifier says), while the inbound
+	 * "sleepstate_see" entry is bit 0 (the factory node is
+	 * "interrupts = <0 0>" against that entry).
+	 */
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		m2582,feature = "adsp-smp2p";
+		interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_BOTH>;
+		qcom,smem-states = <&sleepstate_smp2p_out 12>;
 	};
 };

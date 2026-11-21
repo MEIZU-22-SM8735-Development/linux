@@ -18,7 +18,7 @@
  *    rather than a thermometer, and it cannot drive a cooling device on this
  *    kernel -- see the note in that zone.
  *
- * Actuators: cpufreq-cpu0/-cpu4/-cpu7 for the clusters, devfreq-3d00000.gpu
+ * Actuators: cpufreq-cpu0/-cpu2/-cpu5/-cpu7 for the clusters, devfreq-3d00000.gpu
  * for the GPU, and cpuN-hotplug for the emergency trips.  The board
  * thermistors are not modelled yet, so the vendor's skin-driven ladder has no
  * equivalent here.
@@ -133,12 +133,13 @@
 			cooling-maps {
 				map-warm {
 					trip = <&cpu_0_0_0_warm>;
-					cooling-device = <&cpu0 0 4>, <&cpu4 0 4>, <&cpu7 0 4>;
+					cooling-device = <&cpu0 0 4>, <&cpu2 0 4>, <&cpu5 0 4>, <&cpu7 0 4>;
 				};
 				map-hot {
 					trip = <&cpu_0_0_0_alert>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
-							 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 				map-emerg {
@@ -219,12 +220,13 @@
 			cooling-maps {
 				map-warm {
 					trip = <&cpu_1_0_0_warm>;
-					cooling-device = <&cpu0 0 4>, <&cpu4 0 4>, <&cpu7 0 4>;
+					cooling-device = <&cpu0 0 4>, <&cpu2 0 4>, <&cpu5 0 4>, <&cpu7 0 4>;
 				};
 				map-hot {
 					trip = <&cpu_1_0_0_alert>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
-							 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 				map-emerg {
@@ -371,12 +373,13 @@
 			cooling-maps {
 				map-warm {
 					trip = <&cpu_1_2_0_warm>;
-					cooling-device = <&cpu0 0 4>, <&cpu4 0 4>, <&cpu7 0 4>;
+					cooling-device = <&cpu0 0 4>, <&cpu2 0 4>, <&cpu5 0 4>, <&cpu7 0 4>;
 				};
 				map-hot {
 					trip = <&cpu_1_2_0_alert>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
-							 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 				map-emerg {
@@ -584,12 +587,13 @@
 			cooling-maps {
 				map-warm {
 					trip = <&cpu_2_0_0_warm>;
-					cooling-device = <&cpu0 0 4>, <&cpu4 0 4>, <&cpu7 0 4>;
+					cooling-device = <&cpu0 0 4>, <&cpu2 0 4>, <&cpu5 0 4>, <&cpu7 0 4>;
 				};
 				map-hot {
 					trip = <&cpu_2_0_0_alert>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
-							 <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 				map-emerg {

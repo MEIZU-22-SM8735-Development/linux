@@ -27,7 +27,8 @@
 		power-domains = <&m2582_pdc>;
 		wlan-enable-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&wlan_en_default>;
+		pinctrl-0 = <&wlan_en_default>, <&wcn_sw_ctrl_default>,
+			    <&wcn_sw_default>;
 
 		vdd-supply = <&vreg_s1g>;
 
@@ -262,6 +263,16 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	wcn_sw_ctrl_default: wcn-sw-ctrl-default-state {
+		pins = "gpio80";
+		function = "wcn_sw_ctrl";
+	};
+
+	wcn_sw_default: wcn-sw-default-state {
+		pins = "gpio34";
+		function = "wcn_sw";
 	};
 
 	pcie0_perst_default: pcie0-perst-default-state {

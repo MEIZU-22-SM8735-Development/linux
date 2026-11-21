@@ -143,7 +143,7 @@
 			reg = <0x0 0x825a0000 0x0 0x60000>;
 			no-map;
 		};
-		global-sync-region@82600000 {
+		global_sync_mem: global-sync-region@82600000 {
 			reg = <0x0 0x82600000 0x0 0x100000>;
 			no-map;
 		};
@@ -203,11 +203,11 @@
 			reg = <0x0 0x97000000 0x0 0x1900000>;
 			no-map;
 		};
-		cdsp-region@98900000 {
+		cdsp_mem: cdsp-region@98900000 {
 			reg = <0x0 0x98900000 0x0 0x1400000>;
 			no-map;
 		};
-		q6-cdsp-dtb-region@99d00000 {
+		cdsp_dtb_mem: q6-cdsp-dtb-region@99d00000 {
 			reg = <0x0 0x99d00000 0x0 0x80000>;
 			no-map;
 		};
@@ -255,6 +255,19 @@
 			 * the page allocator still never touches it. */
 			reg = <0x0 0xfc800000 0x0 0x2b00000>;
 			iommu-addresses = <&mdss 0x0 0xfc800000 0x0 0x2b00000>;
+		};
+		/*
+		 * Keep the default CMA pool below 4 GiB so 32-bit DMA
+		 * consumers (such as qcom_scm PIL metadata buffers) still
+		 * succeed after early boot when ZONE_DMA32 is disabled.
+		 */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			reusable;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x2400000>;
+			linux,cma-default;
 		};
 	};
 };

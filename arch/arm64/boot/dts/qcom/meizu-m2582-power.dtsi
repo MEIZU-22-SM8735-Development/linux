@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 /* Active-only RPMh votes; resource names verified against the firmware. */
 &apps_rsc {
 	regulators {
@@ -18,6 +20,7 @@
 			regulator-name = "ldod3";
 			regulator-min-microvolt = <1208000>;
 			regulator-max-microvolt = <1208000>;
+			regulator-state-mem { regulator-off-in-suspend; };
 		};
 		vreg_ldof1: regulator-ldof1 {
 			qcom,resource-name = "ldof1";
@@ -26,6 +29,7 @@
 			regulator-max-microvolt = <958000>;
 			regulator-always-on;
 			regulator-boot-on;
+			regulator-state-mem { regulator-off-in-suspend; };
 		};
 		vreg_ldof3: regulator-ldof3 {
 			qcom,resource-name = "ldof3";
@@ -34,6 +38,10 @@
 			regulator-max-microvolt = <1200000>;
 			regulator-always-on;
 			regulator-boot-on;
+			regulator-state-mem {
+				regulator-on-in-suspend;
+				regulator-mode = <RPMH_REGULATOR_MODE_LPM>;
+			};
 		};
 	};
 
