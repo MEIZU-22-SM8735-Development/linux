@@ -2304,6 +2304,25 @@ void a6xx_gmu_sysprof_setup(struct msm_gpu *gpu, bool force_on)
 	pm_runtime_put(&gpu->pdev->dev);
 }
 
+/*
+ * The CX notifier lives for the whole lifetime of the device, so it has to be
+ * removed before cxpd is detached: genpd frees the per-device data without
+ * unregistering it, and afterwards it can no longer be found.
+ */
+static void a6xx_gmu_cxpd_notifier_cleanup(struct a6xx_gmu *gmu)
+{
+	if (IS_ERR_OR_NULL(gmu->cxpd))
+		return;
+
+	/* Once off the chain, no new ON/OFF can race with the vote below. */
+	dev_pm_genpd_remove_notifier(gmu->cxpd);
+
+	if (gmu->cxpd_clks_on) {
+		clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+		gmu->cxpd_clks_on = false;
+	}
+}
+
 void a6xx_gmu_remove(struct a6xx_gpu *a6xx_gpu)
 {
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
@@ -2320,6 +2339,8 @@ void a6xx_gmu_remove(struct a6xx_gpu *a6xx_gpu)
 	mutex_unlock(&gmu->lock);
 
 	pm_runtime_force_suspend(gmu->dev);
+
+	a6xx_gmu_cxpd_notifier_cleanup(gmu);
 
 	/*
 	 * Since cxpd is a virt device, the devlink with gmu-dev will be removed
@@ -2356,8 +2377,13 @@ static int cxpd_notifier_cb(struct notifier_block *nb,
 {
 	struct a6xx_gmu *gmu = container_of(nb, struct a6xx_gmu, pd_nb);
 
-	if (action == GENPD_NOTIFY_OFF)
+	if (action == GENPD_NOTIFY_OFF) {
+		if (gmu->cxpd_clks_on) {
+			clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+			gmu->cxpd_clks_on = false;
+		}
 		complete_all(&gmu->pd_gate);
+	}
 
 	/*
 	 * Vote the GMU's clocks the moment its power domain reports itself on.
@@ -2367,16 +2393,13 @@ static int cxpd_notifier_cb(struct notifier_block *nb,
 	 * enables the domain first and the clocks immediately after
 	 * (gen8_gmu_boot), which is this order.
 	 */
-	if (action == GENPD_NOTIFY_ON) {
-		int i;
+	if (action == GENPD_NOTIFY_ON && !gmu->cxpd_clks_on) {
+		int ret = clk_bulk_prepare_enable(gmu->nr_clocks, gmu->clocks);
 
-		for (i = 0; i < gmu->nr_clocks; i++) {
-			int ret = clk_prepare_enable(gmu->clocks[i].clk);
-
-			if (ret)
-				dev_warn(gmu->dev, "failed to enable %s: %d\n",
-					 gmu->clocks[i].id, ret);
-		}
+		if (ret)
+			dev_warn(gmu->dev, "failed to enable cxpd clocks: %d\n", ret);
+		else
+			gmu->cxpd_clks_on = true;
 	}
 
 	return 0;
@@ -2714,6 +2737,7 @@ detach_gxpd:
 	device_link_del(link);
 
 detach_cxpd:
+	a6xx_gmu_cxpd_notifier_cleanup(gmu);
 	dev_pm_domain_detach(gmu->cxpd, false);
 
 err_mmio:

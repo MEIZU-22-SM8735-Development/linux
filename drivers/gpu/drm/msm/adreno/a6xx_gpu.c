@@ -1605,8 +1605,12 @@ static void a6xx_recover(struct msm_gpu *gpu)
 		a6xx_gpu_sw_reset(gpu, false);
 	}
 
+	/*
+	 * The CX notifier is registered for the device's lifetime in
+	 * a6xx_gmu_init(), so it must never be added or removed here.  Only
+	 * the completion is re-armed, because this path waits on it.
+	 */
 	reinit_completion(&gmu->pd_gate);
-	dev_pm_genpd_add_notifier(gmu->cxpd, &gmu->pd_nb);
 	dev_pm_genpd_synced_poweroff(gmu->cxpd);
 
 	/* Drop the rpm refcount from active submits */
@@ -1618,8 +1622,6 @@ static void a6xx_recover(struct msm_gpu *gpu)
 
 	if (!wait_for_completion_timeout(&gmu->pd_gate, msecs_to_jiffies(1000)))
 		DRM_DEV_ERROR(&gpu->pdev->dev, "cx gdsc didn't collapse\n");
-
-	dev_pm_genpd_remove_notifier(gmu->cxpd);
 
 	pm_runtime_use_autosuspend(&gpu->pdev->dev);
 

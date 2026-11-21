@@ -120,6 +120,7 @@ struct a6xx_gmu {
 	/* For power domain callback */
 	struct notifier_block pd_nb;
 	struct completion pd_gate;
+	bool cxpd_clks_on;
 
 	struct qmp *qmp;
 	struct a6xx_hfi_msg_bw_table *bw_table;
