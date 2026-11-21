@@ -229,6 +229,7 @@ struct qca_serdev {
 	u32 oper_speed;
 	bool bdaddr_property_broken;
 	bool support_hfp_hw_offload;
+	bool susclk_suspended;
 	const char *firmware_name[2];
 };
 
@@ -2356,7 +2357,9 @@ static void qca_regulator_disable(struct qca_serdev *qcadev)
 	regulator_bulk_disable(power->num_vregs, power->vreg_bulk);
 	power->vregs_on = false;
 
-	clk_disable_unprepare(qcadev->susclk);
+	if (!qcadev->susclk_suspended)
+		clk_disable_unprepare(qcadev->susclk);
+	qcadev->susclk_suspended = false;
 }
 
 static int qca_init_regulators(struct qca_power *qca,
@@ -2749,6 +2752,13 @@ static int __maybe_unused qca_suspend(struct device *dev)
 		goto error;
 	}
 
+	if (qcadev->btsoc_type == QCA_WCN7850 && qcadev->susclk &&
+	    qcadev->bt_power && qcadev->bt_power->vregs_on &&
+	    !qcadev->susclk_suspended) {
+		clk_disable_unprepare(qcadev->susclk);
+		qcadev->susclk_suspended = true;
+	}
+
 	return 0;
 
 error:
@@ -2763,6 +2773,15 @@ static int __maybe_unused qca_resume(struct device *dev)
 	struct qca_serdev *qcadev = serdev_device_get_drvdata(serdev);
 	struct hci_uart *hu = &qcadev->serdev_hu;
 	struct qca_data *qca = hu->priv;
+	int ret;
+
+	if (qcadev->susclk_suspended) {
+		ret = clk_prepare_enable(qcadev->susclk);
+		if (ret)
+			bt_dev_err(hu->hdev, "failed to re-enable susclk: %d", ret);
+		else
+			qcadev->susclk_suspended = false;
+	}
 
 	clear_bit(QCA_SUSPENDING, &qca->flags);
 
