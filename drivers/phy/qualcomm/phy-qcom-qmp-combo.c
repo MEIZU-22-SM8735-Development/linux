@@ -5126,20 +5126,13 @@ static int qmp_combo_parse_dt(struct qmp_combo *qmp)
 				"failed to get usb3_pipe clock\n");
 	}
 
-	/* Select a supported PIPE rate before enabling the clock. */
+	/* Select a supported PIPE rate before qmp_combo_com_init() enables it. */
 	{
 		unsigned long cur = clk_get_rate(qmp->pipe_clk);
 		long r = clk_round_rate(qmp->pipe_clk, ULONG_MAX);
 
 		if (r > 0 && (unsigned long)r != cur)
 			clk_set_rate(qmp->pipe_clk, (unsigned long)r);
-
-		/*
-		 * The vendor's enable_clks() turns this one on as part of the
-		 * group; the device tree leaves it off, and the PIPE clock is
-		 * what the SuperSpeed link runs on.
-		 */
-		clk_prepare_enable(qmp->pipe_clk);
 	}
 
 	return 0;

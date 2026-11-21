@@ -54,6 +54,13 @@
 #define PARF_MHI_CLOCK_RESET_CTRL		0x174
 #define PARF_AXI_MSTR_WR_ADDR_HALT		0x178
 #define PARF_AXI_MSTR_WR_ADDR_HALT_V2		0x1a8
+/*
+ * Undocumented PARF register.  The vendor's msm_pcie_pm_suspend() raises bit 0
+ * here right after PARF_PHY_CTRL[0] and before the clock/GDSC teardown, and
+ * clears it again on the way up; without it the AOP keeps the PCIe/CESTA
+ * blocking bit asserted and the AOSS never enters its deep sleep state.
+ */
+#define PARF_PWR_REQ				0x2c4
 #define PARF_Q2A_FLUSH				0x1ac
 #define PARF_LTSSM				0x1b0
 #define PARF_SID_OFFSET				0x234
@@ -358,7 +365,7 @@ static void qcom_pcie_clear_aspm_l0s(struct dw_pcie *pci)
 	dw_pcie_dbi_ro_wr_dis(pci);
 }
 
-static void qcom_pcie_set_slot_nccs(struct dw_pcie *pci)
+static void qcom_pcie_configure_slot(struct dw_pcie *pci)
 {
 	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
 	u32 val;
@@ -372,6 +379,12 @@ static void qcom_pcie_set_slot_nccs(struct dw_pcie *pci)
 	 */
 	val = readl(pci->dbi_base + offset + PCI_EXP_SLTCAP);
 	val |= PCI_EXP_SLTCAP_NCCS;
+
+	/* The WCN7850 on the M2582 is soldered to the board. */
+	if (of_machine_is_compatible("meizu,m2582") &&
+	    of_device_is_compatible(pci->dev->of_node, "qcom,pcie-sm8735"))
+		val &= ~(PCI_EXP_SLTCAP_HPC | PCI_EXP_SLTCAP_HPS);
+
 	writel(val, pci->dbi_base + offset + PCI_EXP_SLTCAP);
 
 	dw_pcie_dbi_ro_wr_dis(pci);
@@ -580,7 +593,7 @@ static int qcom_pcie_post_init_2_1_0(struct qcom_pcie *pcie)
 	writel(CFG_BRIDGE_SB_INIT,
 	       pci->dbi_base + AXI_MSTR_RESP_COMP_CTRL1);
 
-	qcom_pcie_set_slot_nccs(pcie->pci);
+	qcom_pcie_configure_slot(pcie->pci);
 
 	return 0;
 }
@@ -660,7 +673,7 @@ static int qcom_pcie_post_init_1_0_0(struct qcom_pcie *pcie)
 		writel(val, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT);
 	}
 
-	qcom_pcie_set_slot_nccs(pcie->pci);
+	qcom_pcie_configure_slot(pcie->pci);
 
 	return 0;
 }
@@ -759,7 +772,7 @@ static int qcom_pcie_post_init_2_3_2(struct qcom_pcie *pcie)
 	val |= EN;
 	writel(val, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
 
-	qcom_pcie_set_slot_nccs(pcie->pci);
+	qcom_pcie_configure_slot(pcie->pci);
 
 	return 0;
 }
@@ -1078,9 +1091,51 @@ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
 		writel(WR_NO_SNOOP_OVERRIDE_EN | RD_NO_SNOOP_OVERRIDE_EN,
 				pcie->parf + PARF_NO_SNOOP_OVERRIDE);
 
-	qcom_pcie_set_slot_nccs(pcie->pci);
+	qcom_pcie_configure_slot(pcie->pci);
 
 	return 0;
+}
+
+static int qcom_pcie_post_init_tuna(struct qcom_pcie *pcie)
+{
+	u32 val;
+
+	writel(MST_WAKEUP_EN | SLV_WAKEUP_EN | MSTR_ACLK_CGC_DIS |
+	       SLV_ACLK_CGC_DIS | CORE_CLK_CGC_DIS | AUX_PWR_DET | BIT(3) |
+	       L23_CLK_RMV_DIS | L1_CLK_RMV_DIS,
+	       pcie->parf + PARF_SYS_CTRL);
+	writel(0, pcie->parf + PARF_Q2A_FLUSH);
+	writel(0x7f80d202, pcie->parf + 0x22c);
+
+	/* Undo what the deinit below asked for; the vendor clears it here too. */
+	val = readl(pcie->parf + PARF_PWR_REQ);
+	writel(val & ~BIT(0), pcie->parf + PARF_PWR_REQ);
+
+	return qcom_pcie_post_init_2_7_0(pcie);
+}
+
+static void qcom_pcie_deinit_tuna(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+	u32 val;
+
+	/* Force PHY to lowest power state, same as deinit_2_7_0(). */
+	val = readl(pcie->parf + PARF_PHY_CTRL);
+	val |= PHY_TEST_PWR_DOWN;
+	writel(val, pcie->parf + PARF_PHY_CTRL);
+
+	/*
+	 * Raise the controller power-down request here rather than after the
+	 * clocks are gone: PARF is reached through the GCC AHB clock that this
+	 * function is about to disable, so a later write would not land.
+	 */
+	val = readl(pcie->parf + PARF_PWR_REQ);
+	writel(val | BIT(0), pcie->parf + PARF_PWR_REQ);
+	readl(pcie->parf + PARF_PWR_REQ);
+
+	clk_bulk_disable_unprepare(res->num_clks, res->clks);
+
+	regulator_bulk_disable(ARRAY_SIZE(res->supplies), res->supplies);
 }
 
 static int qcom_pcie_enable_aspm(struct pci_dev *pdev, void *userdata)
@@ -1322,6 +1377,31 @@ static enum dw_pcie_ltssm qcom_pcie_get_ltssm(struct dw_pcie *pci)
 	return (enum dw_pcie_ltssm)FIELD_GET(PARF_LTSSM_STATE_MASK, val);
 }
 
+static void qcom_pcie_phy_exit(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_port *port;
+
+	list_for_each_entry(port, &pcie->ports, list)
+		phy_exit(port->phy);
+}
+
+static int qcom_pcie_phy_init(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_port *port;
+	int ret;
+
+	list_for_each_entry(port, &pcie->ports, list) {
+		ret = phy_init(port->phy);
+		if (ret) {
+			list_for_each_entry_continue_reverse(port, &pcie->ports, list)
+				phy_exit(port->phy);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static void qcom_pcie_phy_power_off(struct qcom_pcie *pcie)
 {
 	struct qcom_pcie_port *port;
@@ -1546,6 +1626,16 @@ static const struct qcom_pcie_ops ops_1_9_0 = {
 	.config_sid = qcom_pcie_config_sid_1_9_0,
 };
 
+static const struct qcom_pcie_ops ops_tuna = {
+	.get_resources = qcom_pcie_get_resources_2_7_0,
+	.init = qcom_pcie_init_2_7_0,
+	.post_init = qcom_pcie_post_init_tuna,
+	.host_post_init = qcom_pcie_host_post_init_2_7_0,
+	.deinit = qcom_pcie_deinit_tuna,
+	.ltssm_enable = qcom_pcie_2_3_2_ltssm_enable,
+	.config_sid = qcom_pcie_config_sid_1_9_0,
+};
+
 /* Qcom IP rev.: 1.21.0  Synopsys IP rev.: 5.60a */
 static const struct qcom_pcie_ops ops_1_21_0 = {
 	.get_resources = qcom_pcie_get_resources_2_7_0,
@@ -1571,6 +1661,11 @@ static const struct qcom_pcie_cfg cfg_1_0_0 = {
 
 static const struct qcom_pcie_cfg cfg_1_9_0 = {
 	.ops = &ops_1_9_0,
+};
+
+static const struct qcom_pcie_cfg cfg_1_9_0_no_l0s = {
+	.ops = &ops_tuna,
+	.no_l0s = true,
 };
 
 static const struct qcom_pcie_cfg cfg_1_34_0 = {
@@ -2170,6 +2265,8 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		return ret;
 
 	if (pcie->pci->suspended) {
+		qcom_pcie_phy_exit(pcie);
+
 		ret = icc_disable(pcie->icc_mem);
 		if (ret)
 			dev_err(dev, "Failed to disable PCIe-MEM interconnect path: %d\n", ret);
@@ -2244,13 +2341,19 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 			goto disable_icc_cpu;
 		}
 
+		ret = qcom_pcie_phy_init(pcie);
+		if (ret)
+			goto disable_icc_mem;
+
 		/*
 		 * Ignore -ENODEV & -EIO here since it is expected when no
 		 * endpoint is connected to the PCIe link.
 		 */
 		ret = dw_pcie_resume_noirq(pcie->pci);
-		if (ret && ret != -ENODEV && ret != -EIO)
+		if (ret && ret != -ENODEV && ret != -EIO) {
+			qcom_pcie_phy_exit(pcie);
 			goto disable_icc_mem;
+		}
 	} else {
 		if (pm_suspend_target_state != PM_SUSPEND_MEM) {
 			if (pcie->use_pm_opp) {
@@ -2308,6 +2411,7 @@ static const struct of_device_id qcom_pcie_match[] = {
 	{ .compatible = "qcom,pcie-sm8450-pcie0", .data = &cfg_1_9_0 },
 	{ .compatible = "qcom,pcie-sm8450-pcie1", .data = &cfg_1_9_0 },
 	{ .compatible = "qcom,pcie-sm8550", .data = &cfg_1_9_0 },
+	{ .compatible = "qcom,pcie-sm8735", .data = &cfg_1_9_0_no_l0s },
 	{ .compatible = "qcom,pcie-x1e80100", .data = &cfg_sc8280xp },
 	{ }
 };
