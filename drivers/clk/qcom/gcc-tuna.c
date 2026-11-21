@@ -22,6 +22,7 @@
 #include "clk-regmap.h"
 #include "clk-regmap-divider.h"
 #include "clk-regmap-mux.h"
+#include "clk-regmap-phy-mux.h"
 #include "common.h"
 #include "gdsc.h"
 #include "reset.h"
@@ -237,16 +238,6 @@ static const struct clk_parent_data gcc_parent_data_6[] = {
 	{ .fw_name = "bi_tcxo" },
 };
 
-static const struct parent_map gcc_parent_map_7[] = {
-	{ P_PCIE_0_PIPE_CLK, 0 },
-	{ P_BI_TCXO, 2 },
-};
-
-static const struct clk_parent_data gcc_parent_data_7[] = {
-	{ .fw_name = "pcie_0_pipe_clk" },
-	{ .fw_name = "bi_tcxo" },
-};
-
 static const struct parent_map gcc_parent_map_8[] = {
 	{ P_BI_TCXO, 0 },
 	{ P_GCC_GPLL0_OUT_MAIN, 1 },
@@ -305,17 +296,16 @@ static const struct clk_parent_data gcc_parent_data_12[] = {
 	{ .hw = &gcc_gpll0_out_even.clkr.hw },
 };
 
-static struct clk_regmap_mux gcc_pcie_0_pipe_clk_src = {
+static struct clk_regmap_phy_mux gcc_pcie_0_pipe_clk_src = {
 	.reg = 0x6b080,
-	.shift = 0,
-	.width = 2,
-	.parent_map = gcc_parent_map_7,
 	.clkr = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "gcc_pcie_0_pipe_clk_src",
-			.parent_data = gcc_parent_data_7,
-			.num_parents = ARRAY_SIZE(gcc_parent_data_7),
-			.ops = &clk_regmap_mux_closest_ops,
+			.parent_data = &(const struct clk_parent_data){
+				.fw_name = "pcie_0_pipe_clk",
+			},
+			.num_parents = 1,
+			.ops = &clk_regmap_phy_mux_ops,
 		},
 	},
 };
@@ -441,7 +431,6 @@ static const struct freq_tbl ftbl_gcc_pcie_0_aux_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_pcie_0_aux_clk_src = {
-	.hw_clk_ctrl = true,
 	.cmd_rcgr = 0x6b084,
 	.mnd_width = 16,
 	.hid_width = 5,
@@ -452,17 +441,17 @@ static struct clk_rcg2 gcc_pcie_0_aux_clk_src = {
 		.parent_data = gcc_parent_data_4,
 		.num_parents = ARRAY_SIZE(gcc_parent_data_4),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_shared_ops,
 	},
 };
 
 static const struct freq_tbl ftbl_gcc_pcie_0_phy_rchng_clk_src[] = {
+	F(19200000, P_BI_TCXO, 1, 0, 0),
 	F(100000000, P_GCC_GPLL0_OUT_EVEN, 3, 0, 0),
 	{ }
 };
 
 static struct clk_rcg2 gcc_pcie_0_phy_rchng_clk_src = {
-	.hw_clk_ctrl = true,
 	.cmd_rcgr = 0x6b068,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -473,7 +462,7 @@ static struct clk_rcg2 gcc_pcie_0_phy_rchng_clk_src = {
 		.parent_data = gcc_parent_data_0,
 		.num_parents = ARRAY_SIZE(gcc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_shared_ops,
 	},
 };
 
@@ -968,7 +957,6 @@ static const struct freq_tbl ftbl_gcc_ufs_phy_phy_aux_clk_src[] = {
 };
 
 static struct clk_rcg2 gcc_ufs_phy_phy_aux_clk_src = {
-	.hw_clk_ctrl = true,
 	.cmd_rcgr = 0x770c0,
 	.mnd_width = 0,
 	.hid_width = 5,
@@ -979,7 +967,7 @@ static struct clk_rcg2 gcc_ufs_phy_phy_aux_clk_src = {
 		.parent_data = gcc_parent_data_6,
 		.num_parents = ARRAY_SIZE(gcc_parent_data_6),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_ops,
+		.ops = &clk_rcg2_shared_ops,
 	},
 };
 
@@ -2917,6 +2905,9 @@ static const struct regmap_config gcc_tuna_regmap_config = {
  */
 static struct gdsc gcc_pcie_0_gdsc = {
 	.gdscr = 0x6b004,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0xf,
 	.collapse_ctrl = 0x5214c,
 	.collapse_mask = BIT(0),
 	.pd = {
@@ -2928,6 +2919,9 @@ static struct gdsc gcc_pcie_0_gdsc = {
 
 static struct gdsc gcc_pcie_0_phy_gdsc = {
 	.gdscr = 0x6c000,
+	.en_rest_wait_val = 0x2,
+	.en_few_wait_val = 0x2,
+	.clk_dis_wait_val = 0x2,
 	.collapse_ctrl = 0x5214c,
 	.collapse_mask = BIT(2),
 	.pd = {
