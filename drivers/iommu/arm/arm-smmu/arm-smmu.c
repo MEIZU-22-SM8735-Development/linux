@@ -2217,7 +2217,7 @@ DEFINE_SHOW_ATTRIBUTE(m2582_smmu_streams);
 static int m2582_smmu_cb_show(struct seq_file *s, void *unused)
 {
 	struct arm_smmu_device *smmu = s->private;
-	u32 i, sid, cbndx = U32_MAX, s2cr = 0;
+	u32 i, cbndx = U32_MAX, s2cr = 0;
 	int ret;
 
 	if (pm_runtime_enabled(smmu->dev)) {
@@ -2304,11 +2304,6 @@ static int m2582_tbu_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(m2582_tbu);
-
-static void m2582_smmu_streams_remove(void *entry)
-{
-	debugfs_remove(entry);
-}
 
 static int arm_smmu_device_probe(struct platform_device *pdev)
 {
@@ -2514,6 +2509,15 @@ static int __maybe_unused arm_smmu_runtime_resume(struct device *dev)
 	if (ret)
 		return ret;
 
+	/*
+	 * Always reprogram here.  arm_smmu_device_reset() is what writes the
+	 * stream match and context bank registers back; skipping it (the
+	 * qcom,skip-reset inheritance is for the *probe* path, where the
+	 * bootloader's configuration is still live) leaves every master that
+	 * resumes afterwards without translations.  Measured: a GPU command
+	 * processor write faulting with type=TRANSLATION as soon as the USB
+	 * host came up on the dock.
+	 */
 	arm_smmu_device_reset(smmu);
 
 	return 0;
