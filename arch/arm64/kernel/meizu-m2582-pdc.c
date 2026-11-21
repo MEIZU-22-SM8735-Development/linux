@@ -36,10 +36,11 @@ static struct generic_pm_domain m2582_pdc_domain = {
  * Convert factory PDC entries to QMP messages, omitting the declarative
  * ss field. Reject malformed entries before sending them to AOP.
  */
-static int m2582_pdc_build_message(const char *entry, char *msg, size_t msg_len)
+static int m2582_pdc_build_message(const char *entry, char *msg, size_t msg_len,
+				   bool include_ss)
 {
 	char buf[M2582_PDC_ENTRY_MAX];
-	const char *class = NULL, *res = NULL, *key = NULL;
+	const char *class = NULL, *ss = NULL, *res = NULL, *key = NULL;
 	unsigned int value = 0;
 	bool value_seen = false;
 	char *p, *field, *brace;
@@ -80,9 +81,7 @@ static int m2582_pdc_build_message(const char *entry, char *msg, size_t msg_len)
 		} else if (!strcmp(name, "res")) {
 			res = val;
 		} else if (!strcmp(name, "ss")) {
-			/* Declarative only: the vendor parses this field and
-			 * does not put it on the wire.
-			 */
+			ss = val;
 		} else if (*val) {
 			/* The one field carrying a number. */
 			if (kstrtouint(val, 10, &value))
@@ -95,13 +94,15 @@ static int m2582_pdc_build_message(const char *entry, char *msg, size_t msg_len)
 	if (!class || !res || !key || !value_seen)
 		return -EINVAL;
 
-	/* The vendor's template is "{class: %s, res: %s.%s, %s: %d}", whose
-	 * %s.%s is the res field split at the dot; the text it produces is what
-	 * the entry already spells, so res is kept whole.
-	 */
-	if (snprintf(msg, msg_len, "{class: %s, res: %s, %s: %u}",
-		     class, res, key, value) >= msg_len)
-		return -EINVAL;
+	if (include_ss && ss) {
+		if (snprintf(msg, msg_len, "{class: %s, ss: %s, res: %s, %s: %u}",
+			     class, ss, res, key, value) >= msg_len)
+			return -EINVAL;
+	} else {
+		if (snprintf(msg, msg_len, "{class: %s, res: %s, %s: %u}",
+			     class, res, key, value) >= msg_len)
+			return -EINVAL;
+	}
 
 	return 0;
 }
@@ -149,7 +150,7 @@ static int m2582_pdc_probe(struct platform_device *pdev)
 	}
 
 	for (i = 0; i < entries; i++) {
-		ret = m2582_pdc_build_message(table[i], msg, sizeof(msg));
+		ret = m2582_pdc_build_message(table[i], msg, sizeof(msg), true);
 		if (ret) {
 			dev_err(dev, "PDC init entry %d is malformed: \"%s\"\n",
 				i, table[i]);
@@ -161,9 +162,15 @@ static int m2582_pdc_probe(struct platform_device *pdev)
 		 */
 		ret = qmp_send(qmp, "%s", msg);
 		if (ret) {
-			dev_err(dev, "failed to reconfig BT WLAN PDC, err = %d\n",
-				ret);
-			goto out_put;
+			dev_err(dev, "PDC QMP failed with ss (%d): %s\n", ret, msg);
+			ret = m2582_pdc_build_message(table[i], msg, sizeof(msg), false);
+			if (!ret)
+				ret = qmp_send(qmp, "%s", msg);
+			if (ret) {
+				dev_err(dev, "failed to reconfig BT WLAN PDC, err = %d\n",
+					ret);
+				goto out_put;
+			}
 		}
 	}
 

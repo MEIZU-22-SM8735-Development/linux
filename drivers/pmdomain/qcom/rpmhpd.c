@@ -649,6 +649,7 @@ static struct rpmhpd *tuna_rpmhpds[] = {
 	[RPMHPD_MMCX_AO] = &mmcx_ao_w_cx_parent,
 	[RPMHPD_MXC] = &mxc,
 	[RPMHPD_MXC_AO] = &mxc_ao,
+	[RPMHPD_NSP] = &nsp,
 };
 
 static const struct rpmhpd_desc tuna_desc = {

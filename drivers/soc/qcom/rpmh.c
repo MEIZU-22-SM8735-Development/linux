@@ -5,6 +5,7 @@
 
 #include <linux/atomic.h>
 #include <linux/bug.h>
+#include <linux/debugfs.h>
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -13,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -426,12 +428,76 @@ static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
  * * 0          - Success
  * * Error code - Otherwise
  */
+#define M2582_RPMH_SNAP_MAX	96
+
+struct m2582_rpmh_entry {
+	u32 addr;
+	u32 sleep_val;
+	u32 wake_val;
+	u8 state;
+};
+
+static struct rpmh_ctrlr *m2582_last_ctrlr;
+static atomic_t m2582_snap_arm = ATOMIC_INIT(0);
+static struct m2582_rpmh_entry m2582_snap_cache[M2582_RPMH_SNAP_MAX];
+static unsigned int m2582_snap_ncache;
+static struct m2582_rpmh_entry m2582_snap_batch[M2582_RPMH_SNAP_MAX];
+static unsigned int m2582_snap_nbatch;
+static bool m2582_snap_dirty;
+static bool m2582_snap_valid;
+
+void m2582_rpmh_arm_snap(void);
+void m2582_rpmh_arm_snap(void)
+{
+	atomic_set(&m2582_snap_arm, 1);
+}
+EXPORT_SYMBOL_GPL(m2582_rpmh_arm_snap);
+
+static void m2582_rpmh_take_snap(struct rpmh_ctrlr *ctrlr)
+{
+	struct batch_cache_req *breq;
+	struct cache_req *p;
+	unsigned int nc = 0, nb = 0;
+	int i, j;
+
+	list_for_each_entry(p, &ctrlr->cache, list) {
+		if (nc >= M2582_RPMH_SNAP_MAX)
+			break;
+		m2582_snap_cache[nc++] = (struct m2582_rpmh_entry){
+			.addr = p->addr,
+			.sleep_val = p->sleep_val,
+			.wake_val = p->wake_val,
+		};
+	}
+	list_for_each_entry(breq, &ctrlr->batch_cache, list) {
+		for (i = 0; i < breq->count; i++) {
+			const struct tcs_request *m = &breq->rpm_msgs[i].msg;
+
+			for (j = 0; j < m->num_cmds; j++) {
+				if (nb >= M2582_RPMH_SNAP_MAX)
+					break;
+				m2582_snap_batch[nb++] = (struct m2582_rpmh_entry){
+					.addr = m->cmds[j].addr,
+					.sleep_val = m->cmds[j].data,
+					.state = m->state,
+				};
+			}
+		}
+	}
+	m2582_snap_ncache = nc;
+	m2582_snap_nbatch = nb;
+	m2582_snap_dirty = ctrlr->dirty;
+	m2582_snap_valid = true;
+}
+
 int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 {
 	struct cache_req *p;
 	int ret = 0;
 
 	lockdep_assert_irqs_disabled();
+
+	m2582_last_ctrlr = ctrlr;
 
 	/*
 	 * Currently rpmh_flush() is only called when we think we're running
@@ -440,6 +506,9 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	 */
 	if (!spin_trylock(&ctrlr->cache_lock))
 		return -EBUSY;
+
+	if (atomic_cmpxchg(&m2582_snap_arm, 1, 0) == 1)
+		m2582_rpmh_take_snap(ctrlr);
 
 	if (!ctrlr->dirty) {
 		pr_debug("Skipping flush, TCS has latest data.\n");
@@ -500,3 +569,55 @@ void rpmh_invalidate(const struct device *dev)
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 }
 EXPORT_SYMBOL_GPL(rpmh_invalidate);
+
+static int m2582_rpmh_show(struct seq_file *s, void *unused)
+{
+	struct rpmh_ctrlr *ctrlr = READ_ONCE(m2582_last_ctrlr);
+	struct batch_cache_req *breq;
+	struct cache_req *p;
+	unsigned long flags;
+	unsigned int i;
+	int j, k;
+
+	seq_printf(s, "snap_valid=%d dirty=%d ncache=%u nbatch=%u\n",
+		   m2582_snap_valid, m2582_snap_dirty,
+		   m2582_snap_ncache, m2582_snap_nbatch);
+	for (i = 0; i < m2582_snap_ncache; i++) {
+		const struct m2582_rpmh_entry *e = &m2582_snap_cache[i];
+
+		seq_printf(s, "snap cache addr=0x%05x sleep=0x%08x wake=0x%08x\n",
+			   e->addr, e->sleep_val, e->wake_val);
+	}
+	for (i = 0; i < m2582_snap_nbatch; i++) {
+		const struct m2582_rpmh_entry *e = &m2582_snap_batch[i];
+
+		seq_printf(s, "snap batch st=%u addr=0x%05x val=0x%08x\n",
+			   e->state, e->addr, e->sleep_val);
+	}
+	if (!ctrlr)
+		return 0;
+	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	list_for_each_entry(p, &ctrlr->cache, list)
+		seq_printf(s, "live cache addr=0x%05x sleep=0x%08x wake=0x%08x\n",
+			   p->addr, p->sleep_val, p->wake_val);
+	list_for_each_entry(breq, &ctrlr->batch_cache, list) {
+		for (j = 0; j < breq->count; j++) {
+			const struct tcs_request *m = &breq->rpm_msgs[j].msg;
+
+			for (k = 0; k < m->num_cmds; k++)
+				seq_printf(s, "live batch st=%u addr=0x%05x val=0x%08x\n",
+					   m->state, m->cmds[k].addr,
+					   m->cmds[k].data);
+		}
+	}
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(m2582_rpmh);
+
+static int __init m2582_rpmh_debug_init(void)
+{
+	debugfs_create_file("m2582_rpmh", 0444, NULL, NULL, &m2582_rpmh_fops);
+	return 0;
+}
+late_initcall(m2582_rpmh_debug_init);

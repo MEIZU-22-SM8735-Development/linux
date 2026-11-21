@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,smp2p-sleepstate.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SMP2P sleep state notifier
+
+maintainers:
+  - The Meizu 22 mainline port
+
+description:
+  The APSS and a remote processor exchange a one-bit "APSS is awake" state over
+  an SMP2P entry so that the remote processor can enter its own low power mode
+  while the APSS is suspended.  The remote processor signals back through a
+  second entry, which this driver reports as a wakeup event.
+
+properties:
+  compatible:
+    const: qcom,smp2p-sleepstate
+
+  qcom,smem-states:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    description: Outbound "sleepstate" entry; the state bit is bit 12.
+    maxItems: 1
+
+  interrupts-extended:
+    maxItems: 1
+    description: Inbound "sleepstate_see" entry, bit 0.
+
+  interrupt-names:
+    const: smp2p-sleepstate-in
+
+required:
+  - compatible
+  - qcom,smem-states
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    smp2p-sleepstate {
+        compatible = "qcom,smp2p-sleepstate";
+        interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_BOTH>;
+        qcom,smem-states = <&sleepstate_smp2p_out 12>;
+    };
+...
