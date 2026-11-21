@@ -4,6 +4,9 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/dma-fence.h>
+#include <linux/jiffies.h>
+
 #include <drm/drm_atomic_uapi.h>
 #include <drm/drm_vblank.h>
 
@@ -134,6 +137,54 @@ void msm_atomic_destroy_pending_timer(struct msm_pending_timer *timer)
 {
 	if (timer->worker)
 		kthread_destroy_worker(timer->worker);
+}
+
+/*
+ * drm_atomic_helper_wait_for_fences() has no timeout, so a fence that never
+ * signals pins the commit thread for ever.  The GPU does that mid-boot on
+ * this board (measured 2026-11-22).  Bound the wait and drop such a fence:
+ * a torn frame instead of a lost boot.
+ */
+#define MSM_FENCE_TIMEOUT_MS	1000
+
+static int msm_atomic_wait_for_fences(struct drm_device *dev,
+				      struct drm_atomic_commit *state)
+{
+	struct drm_plane *plane;
+	struct drm_plane_state *new_plane_state;
+	long ret;
+	int i;
+
+	for_each_new_plane_in_state(state, plane, new_plane_state, i) {
+		if (!new_plane_state->fence)
+			continue;
+
+		ret = dma_fence_wait_timeout(new_plane_state->fence, true,
+					     msecs_to_jiffies(MSM_FENCE_TIMEOUT_MS));
+		if (ret < 0)
+			return ret;
+		if (ret == 0)
+			DRM_ERROR("%s: fence did not signal in %u ms, dropping it\n",
+				  plane->name, MSM_FENCE_TIMEOUT_MS);
+
+		dma_fence_put(new_plane_state->fence);
+		new_plane_state->fence = NULL;
+	}
+
+	return 0;
+}
+
+int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_commit *state,
+		      bool nonblock)
+{
+	if (!nonblock) {
+		int ret = msm_atomic_wait_for_fences(dev, state);
+
+		if (ret)
+			return ret;
+	}
+
+	return drm_atomic_helper_commit(dev, state, nonblock);
 }
 
 static bool can_do_async(struct drm_atomic_commit *state,
