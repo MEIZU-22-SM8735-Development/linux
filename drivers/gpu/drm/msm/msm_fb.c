@@ -83,12 +83,8 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 {
 	struct msm_drm_private *priv = fb->dev->dev_private;
 	struct drm_gpuvm *vm = priv->kms->vm;
-	struct device *dma_dev = NULL;
 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
 	int ret, i, n = fb->format->num_planes;
-
-	if (vm && to_msm_vm(vm)->mmu)
-		dma_dev = to_msm_vm(vm)->mmu->dev;
 
 	if (needs_dirtyfb)
 		refcount_inc(&msm_fb->dirtyfb);

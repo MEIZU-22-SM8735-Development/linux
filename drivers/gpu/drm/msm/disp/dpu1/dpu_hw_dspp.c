@@ -218,7 +218,11 @@ static const struct {
 	{ 0x0f4, 0x0000a280 },
 };
 
-static void dpu_setup_dspp_spr(struct dpu_hw_dspp *ctx)
+/*
+ * The factory stack programs this block from userspace (drm_msm_spr_init_cfg)
+ * once the SPR path is enabled, so nothing calls it yet.
+ */
+static void __maybe_unused dpu_setup_dspp_spr(struct dpu_hw_dspp *ctx)
 {
 	unsigned int i;
 

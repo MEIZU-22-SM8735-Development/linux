@@ -629,13 +629,6 @@ static const struct msm_format mdp_formats_ubwc[] = {
 	.num_planes = 1, .tile_height = MDP_TILE_HEIGHT_UBWC, \
 }
 
-static const struct msm_format m2582_formats_tile[] = {
-	M2582_RGB_TILE(ARGB8888, true, C3_ALPHA, C2_R_Cr, C0_G_Y, C1_B_Cb),
-	M2582_RGB_TILE(ABGR8888, true, C3_ALPHA, C1_B_Cb, C0_G_Y, C2_R_Cr),
-	M2582_RGB_TILE(XRGB8888, false, C3_ALPHA, C2_R_Cr, C0_G_Y, C1_B_Cb),
-	M2582_RGB_TILE(XBGR8888, false, C2_R_Cr, C0_G_Y, C1_B_Cb, C3_ALPHA),
-};
-
 const struct msm_format *mdp_get_format(struct msm_kms *kms, uint32_t format,
 		uint64_t modifier)
 {

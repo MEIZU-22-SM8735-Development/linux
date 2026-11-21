@@ -128,28 +128,9 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
  * Let this be a cautionary tail of abstraction gone wrong.
  */
 
-static struct device *msm_gem_display_dma_device(struct msm_gem_object *msm_obj)
-{
-	struct drm_device *drm = msm_obj->base.dev;
-	struct msm_drm_private *priv = drm->dev_private;
-
-	/* The display VM can use a different device from GEM's DRM device. */
-	if ((msm_obj->flags & MSM_BO_SCANOUT) && priv && priv->kms &&
-	    priv->kms->vm) {
-		struct msm_gem_vm *vm = to_msm_vm(priv->kms->vm);
-
-		if (vm->mmu && vm->mmu->dev)
-			return vm->mmu->dev;
-	}
-
-	return NULL;
-}
-
 static struct device *msm_gem_dma_device(struct msm_gem_object *msm_obj)
 {
 	struct device *display_dev = NULL;
-
-
 
 	return display_dev ? display_dev : msm_obj->base.dev->dev;
 }
@@ -428,7 +409,6 @@ out:
 	return ret;
 }
 
-
 static struct drm_gpuva *lookup_vma(struct drm_gem_object *obj,
 				    struct drm_gpuvm *vm)
 {
@@ -522,7 +502,6 @@ int msm_gem_prot(struct drm_gem_object *obj)
 
 	/* Diagnostic: force the scanout mapping cacheable to match the vendor's
 	 * dma-coherent display CB. Default off. */
-
 
 	return prot;
 }
