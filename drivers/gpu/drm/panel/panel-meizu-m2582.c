@@ -8,7 +8,10 @@
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
+#include <linux/seq_file.h>
+#include <linux/sprintf.h>
 #include <linux/string.h>
+#include <linux/workqueue.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_crtc.h>
@@ -16,6 +19,14 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 #include <video/mipi_display.h>
+
+/*
+ * m2582.features= is an allowlist for the DT-gated subsystems, so a panel-only
+ * experiment must not travel through it (doing that turns touch off).  This is
+ * a plain module parameter instead: panel_meizu_m2582.pwrcycle=1.
+ */
+static bool pwrcycle = true;
+module_param(pwrcycle, bool, 0400);
 
 struct m2582_cmd {
 	u8 type, delay_ms, len;
@@ -34,6 +45,7 @@ struct m2582_cmd {
 
 /* A command and its payload, sized for the largest entry in the tables. */
 #define M2582_CMD_BUF	(sizeof(((struct m2582_cmd *)0)->data))
+#define M2582_WAKE_SETTLE_MS	300
 
 /*
  * First-line budget of the factory's model for this panel, and it depends on
@@ -66,7 +78,8 @@ static u32 m2582_dsc_flbo(void)
 }
 
 /*
- * Power-on sequence.  The first 102 packets are qcom,mdss-dsi-on-command of the
+ * Power-on sequence, followed by m2582_wake_cmds. The first 102 packets are
+ * qcom,mdss-dsi-on-command of the
  * factory panel node, entry for entry; the last three before Sleep Out are the
  * bootloader's own tail (its <DSIInitSequence> packets 102-104, see
  * artifacts/meizu22/analysis/abl-dsi-init.md), which this driver re-sends
@@ -321,10 +334,18 @@ static struct m2582_cmd m2582_on_cmds[] = {
 	  .data = { 0x65, 0x04 } },
 	{ .type = 0x39, .delay_ms = 20, .len = 2, .end = 1, .abl_tail = 1,
 	  .data = { 0xcf, 0x4b } },
+};
+
+static const struct m2582_cmd m2582_wake_cmds[] = {
 	{ .type = 0x05, .delay_ms = 121, .len = 1, .end = 1,
-	  .data = { 0x11 } },
+	  .data = { MIPI_DCS_EXIT_SLEEP_MODE } },
 	{ .type = 0x05, .delay_ms = 0, .len = 1, .end = 1,
-	  .data = { 0x29 } },
+	  .data = { MIPI_DCS_SET_DISPLAY_ON } },
+};
+
+static const struct m2582_cmd m2582_tear_on = {
+	.type = MIPI_DSI_DCS_LONG_WRITE, .len = 2,
+	.data = { MIPI_DCS_SET_TEAR_ON, 0x00 },
 };
 
 /*
@@ -744,6 +765,8 @@ struct m2582_panel {
 	 * away, so the floor policy stops at the same moment.
 	 */
 	bool powered;
+	/* The bootloader's rails were already up once; only the first init cares. */
+	bool pwrcycle_done;
 	/* <debugfs>/m2582-panel/dcs, raw access to the DDIC's own command set. */
 	struct dentry *debugfs;
 
@@ -776,6 +799,14 @@ struct m2582_panel {
 	 * (m2582.features=flbo15 only).
 	 */
 	unsigned int dsc_flbo_raw;
+
+	/* Runtime panel health, the factory's ESD check (m2582.features=panelmon). */
+	struct delayed_work mon_work;
+	bool mon_enabled;
+	/* Consecutive unhealthy samples; 0 means the last sample was fine. */
+	unsigned int mon_bad;
+	/* The first healthy sample of this prepare() is logged as a baseline. */
+	bool mon_announced;
 };
 
 static const struct regulator_bulk_data m2582_supplies[] = {
@@ -911,10 +942,15 @@ static void m2582_pack_pps(struct drm_dsc_picture_parameter_set *pps,
 			(dsc->rc_range_params[14].range_bpg_offset & 0x3f);
 }
 
+/* One retry per command; a burst that needs more is reported, not ground through. */
+#define M2582_SEND_RETRIES	2
+/* A wake-up set costs about 600 ms; anything past this lost commands. */
+#define M2582_PREPARE_WARN_MS	2000
+
 static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, size_t count)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
-	unsigned int i;
+	unsigned int i, retries = 0, losses = 0;
 
 	for (i = 0; i < count; i++) {
 		const struct m2582_cmd *cmd = &cmds[i];
@@ -963,8 +999,24 @@ static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, siz
 		if (!dsi->host->ops->transfer)
 			return -EOPNOTSUPP;
 		ret = dsi->host->ops->transfer(dsi->host, &msg);
-		if (ret < 0)
+		if (ret < 0) {
+			/*
+			 * The transfer now reports a command whose DMA-done never
+			 * arrived, i.e. one that did not reach the panel.  Re-issuing
+			 * re-arms the handshake and is what turns a transient loss
+			 * into a retry instead of a DDIC that answers 0x66 with 08 00
+			 * and displays nothing (measured: 16 losses in one boot).
+			 */
+			losses++;
+			if (retries++ < M2582_SEND_RETRIES * count) {
+				i--;
+				continue;
+			}
+			dev_warn(ctx->dev,
+				 "command 0x%02x undeliverable after %u retries (%u in this set)\n",
+				 cmd->data[0], retries - 1, losses);
 			return ret;
+		}
 		/*
 		 * msm's dsi_cmds2buf_tx() returns the size of its DMA buffer rather
 		 * than the payload length, so only a negative return is a real
@@ -973,6 +1025,11 @@ static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, siz
 		if (cmd->delay_ms)
 			msleep(cmd->delay_ms);
 	}
+
+	if (losses)
+		dev_warn(ctx->dev, "command set recovered from %u lost command(s)\n",
+			 losses);
+
 	return 0;
 }
 
@@ -1337,6 +1394,19 @@ static int m2582_backlight_update(struct backlight_device *bl)
 	int ret;
 
 	mutex_lock(&ctx->lock);
+	/*
+	 * The rails are down, so there is nobody to hear this: the DDIC is off or
+	 * being reset.  Sending it anyway makes dsi_host.c's per-message clock
+	 * bracket disable link clocks the power-off path already disabled --
+	 * clk_core_disable()/clk_core_unprepare() fire every time a backlight
+	 * helper touches brightness while DPMS is off, which powerdevil does on
+	 * every screen blank.  Keep the level instead; prepare() re-sends it as
+	 * soon as the DDIC is up again.
+	 */
+	if (!ctx->powered) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
 	ret = __m2582_backlight_update(ctx, dbv);
 	if (!ret)
 		m2582_ltpo_apply(ctx);
@@ -1411,9 +1481,252 @@ static const struct drm_display_mode m2582_mode = {
 	.height_mm = 148,
 };
 
+/*
+ * One DCS read on the LP transport.  The factory node asks for every panel-side
+ * readback in "dsi_lp_mode" and so does the backlight write path here, so a
+ * runtime read stands in the middle of the frame stream without waiting for
+ * blanking; dsi_host.c keeps the link clocks up while the panel is powered, so
+ * this is the same transaction the backlight update already performs.
+ */
+static ssize_t m2582_dcs_read_lp(struct m2582_panel *ctx, u8 cmd, void *data,
+				 size_t len)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_DCS_READ,
+		.flags = MIPI_DSI_MSG_USE_LPM,
+		.tx_buf = &cmd,
+		.tx_len = sizeof(cmd),
+		.rx_buf = data,
+		.rx_len = len,
+	};
+
+	return dsi->host->ops->transfer(dsi->host, &msg);
+}
+
+static ssize_t m2582_read_panel_status(struct m2582_panel *ctx, u8 status[2])
+{
+	return m2582_dcs_read_lp(ctx, 0x66, status, 2);
+}
+
+static bool m2582_retry_panel_wake(struct m2582_panel *ctx)
+{
+	u8 status[2] = {};
+	ssize_t len;
+	int ret;
+
+	ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
+	if (ret) {
+		dev_warn(ctx->dev, "panel wake retry failed: %d\n", ret);
+		return false;
+	}
+
+	msleep(M2582_WAKE_SETTLE_MS);
+	len = m2582_read_panel_status(ctx, status);
+	if (len != sizeof(status) || status[0] || status[1]) {
+		dev_warn(ctx->dev, "panel wake retry status: %zd bytes (%2ph)\n",
+			 len, status);
+		return false;
+	}
+
+	return true;
+}
+
+static void m2582_restore_panel_te(struct m2582_panel *ctx)
+{
+	u8 status[2] = {}, power = 0;
+	ssize_t len, power_len;
+	int ret;
+
+	power_len = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_POWER_MODE, &power, 1);
+	len = m2582_read_panel_status(ctx, status);
+	if (len != sizeof(status) || status[1])
+		return;
+
+	/*
+	 * 08 00 is the factory's "not displaying" answer, and 0x0a says the same
+	 * thing from the DDIC's side: 0x9c is awake + normal mode + display on +
+	 * booster, while 0x0c is a panel whose Sleep Out never executed.  Ask for
+	 * the wake pair from whichever field complains -- the 0x66 code alone
+	 * missed the boots whose power mode was wrong but whose status read 00 00.
+	 */
+	if (status[0] == 0x08 || (power_len == 1 && (power & 0x9c) != 0x9c)) {
+		if (!m2582_retry_panel_wake(ctx))
+			return;
+
+		/*
+		 * Sleep Out resets the DDIC's volatile registers, the DSC model
+		 * among them, and the PPS was written before this wake was
+		 * re-sent.  Without it the decoder runs on its defaults: measured
+		 * on this board, a black frame while 0x66 reads 00 00 and 0x0a
+		 * reads 9c, and only a DPMS cycle (which re-sends the PPS after
+		 * the wake) brings the picture back.
+		 */
+		ret = m2582_send_pps_packet(ctx);
+		if (ret < 0) {
+			dev_warn(ctx->dev, "PPS after wake retry failed: %d\n", ret);
+			return;
+		}
+	} else if (status[0]) {
+		return;
+	}
+
+	/*
+	 * The vendor's normal 00 00 status can be present even when TE did
+	 * not start. Re-arm the panel's TE output before the first kickoff.
+	 */
+	ret = m2582_send(ctx, &m2582_tear_on, 1);
+	if (ret)
+		dev_warn(ctx->dev, "failed to restore panel TE: %d\n", ret);
+}
+
+/*
+ * Runtime panel health, the mainline form of the factory's ESD check: the panel
+ * node arms qcom,esd-check-enabled with a reg_read of DCS 0x66 expecting 00 00,
+ * polled from a timer while displaying.  It has to run at runtime, not only in
+ * prepare(): a DDIC can answer commands on a healthy link and still not scan,
+ * and the DPU side shows nothing.  Measured here, the readback reports 08 00
+ * on a panel that never started scanning and 00 00 on one that displays.
+ */
+#define M2582_MON_FIRST_MS	800
+#define M2582_MON_PERIOD_MS	3000
+#define M2582_MON_REPORT	20
+/* Longer than one frame at the panel's slowest floor, so a frozen DDIC shows. */
+#define M2582_MON_SCANLINE_GAP_US	50000
+
+struct m2582_mon_sample {
+	ssize_t power_len, status_len, dbv_len, scan_len[2];
+	u8 power, status[2], dbv[2], scan[2][2];
+};
+
+static void m2582_mon_read(struct m2582_panel *ctx, struct m2582_mon_sample *s)
+{
+	s->power_len = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_POWER_MODE, &s->power, 1);
+	s->status_len = m2582_read_panel_status(ctx, s->status);
+	s->dbv_len = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_DISPLAY_BRIGHTNESS, s->dbv, 2);
+	s->scan_len[0] = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_SCANLINE, s->scan[0], 2);
+	usleep_range(M2582_MON_SCANLINE_GAP_US, M2582_MON_SCANLINE_GAP_US + 1000);
+	s->scan_len[1] = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_SCANLINE, s->scan[1], 2);
+}
+
+static void m2582_mon_describe(const struct m2582_mon_sample *s,
+			       char *buf, size_t len)
+{
+	snprintf(buf, len,
+		 "power %zd:%02x status %zd:%2ph dbv %zd:%2ph scan %zd:%2ph->%zd:%2ph",
+		 s->power_len, s->power, s->status_len, s->status,
+		 s->dbv_len, s->dbv, s->scan_len[0], s->scan[0],
+		 s->scan_len[1], s->scan[1]);
+}
+
+/*
+ * Awake, in normal mode, displaying, and -- while the DDIC is scanning
+ * continuously -- the scan is actually moving.  The scanline criterion is
+ * skipped under adaptive refresh: an ADFR panel holds the last frame between
+ * updates, so a frozen scanline there means it is idle, not dead.
+ */
+static bool m2582_mon_healthy(const struct m2582_panel *ctx,
+			      const struct m2582_mon_sample *s)
+{
+	/*
+	 * 0x9c is the only power-mode value measured on this panel while it is
+	 * displaying: booster (0x80), sleep out (0x10), normal mode (0x08) and
+	 * display on (0x04).  A DCS display-off leaves 0x98, a DDIC that never
+	 * finished waking leaves 0x0c, and a dead booster leaves 0x1c with a
+	 * black screen -- all three are faults here.
+	 */
+	if (s->power_len != 1 || (s->power & 0x9c) != 0x9c)
+		return false;
+	if (s->status_len != 2 || s->status[0] || s->status[1])
+		return false;
+	if (ctx->adfr_on)
+		return true;
+
+	return s->scan_len[0] == 2 && s->scan_len[1] == 2 &&
+	       memcmp(s->scan[0], s->scan[1], sizeof(s->scan[0]));
+}
+
+/*
+ * Re-send what a DDIC that lost its display needs, in the factory's own order:
+ * sleep out, display on, TE on, then the brightness the backlight framework is
+ * asking for.  prepare() sends the same four things after the power-on table.
+ */
+static void m2582_mon_repair(struct m2582_panel *ctx)
+{
+	struct backlight_device *bl = ctx->panel.backlight;
+	int ret;
+
+	ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
+	if (!ret)
+		ret = m2582_send(ctx, &m2582_tear_on, 1);
+	if (!ret && bl) {
+		ret = __m2582_backlight_update(ctx,
+					       m2582_bl_to_dbv(bl->props.brightness));
+		if (!ret)
+			/* the ADFR floor follows the backlight level */
+			m2582_ltpo_apply(ctx);
+	}
+
+	dev_warn(ctx->dev, "panel repair %s\n", ret ? "failed" : "sent");
+}
+
+static void m2582_mon_work(struct work_struct *work)
+{
+	struct m2582_panel *ctx = container_of(to_delayed_work(work),
+					       struct m2582_panel, mon_work);
+	struct m2582_mon_sample s = {};
+	char desc[128];
+	bool again;
+
+	/*
+	 * The lock is what makes a sample atomic with respect to a modeset: no
+	 * prepare()/unprepare() can pull the rails while the DDIC is being read.
+	 * It is held across the scanline gap, i.e. for a fiftieth of a second.
+	 */
+	mutex_lock(&ctx->lock);
+	if (!ctx->powered)
+		goto out;
+
+	m2582_mon_read(ctx, &s);
+
+	if (!m2582_mon_healthy(ctx, &s)) {
+		ctx->mon_bad++;
+		if (ctx->mon_bad == 1 || !(ctx->mon_bad % M2582_MON_REPORT)) {
+			m2582_mon_describe(&s, desc, sizeof(desc));
+			dev_warn(ctx->dev, "panel not displaying (%u): %s\n",
+				 ctx->mon_bad, desc);
+		}
+		/*
+		 * Only touch a link that is still answering: a DDIC that fails
+		 * the power-mode read is either gone or being reset, and poking
+		 * it would turn a garage into a fire.
+		 */
+		if (s.power_len == 1)
+			m2582_mon_repair(ctx);
+	} else if (ctx->mon_bad) {
+		dev_info(ctx->dev, "panel displaying again after %u bad sample(s)\n",
+			 ctx->mon_bad);
+		ctx->mon_bad = 0;
+	} else if (ctx->mon_enabled && !ctx->mon_announced) {
+		m2582_mon_describe(&s, desc, sizeof(desc));
+		dev_dbg(ctx->dev, "panel monitor baseline: %s\n", desc);
+		ctx->mon_announced = true;
+	}
+
+out:
+	again = ctx->powered && ctx->mon_enabled;
+	mutex_unlock(&ctx->lock);
+	if (again)
+		schedule_delayed_work(&ctx->mon_work,
+				      msecs_to_jiffies(M2582_MON_PERIOD_MS));
+}
+
 static int m2582_prepare(struct drm_panel *panel)
 {
 	struct m2582_panel *ctx = container_of(panel, struct m2582_panel, panel);
+	bool skip_panel_init = m2582_feature_opt_in("panelskip");
+	ktime_t t_start = ktime_get();
 	int i, ret, rate_ret, pps_ret;
 
 	/*
@@ -1425,6 +1738,30 @@ static int m2582_prepare(struct drm_panel *panel)
 	 * commands, TE, ADFR and backlight, with no active frames.
 	 */
 	mutex_lock(&ctx->lock);
+
+	/*
+	 * A warm reset leaves these rails on (the bootloader's fast path does not
+	 * re-initialise the display), so regulator_enable() would be a no-op and
+	 * the DDIC never sees a power-on: it then reports 0x9c / 00 00, accepts
+	 * writes and takes frames, but emits no light until the rails are really
+	 * cycled.  Each rail has exactly one DT consumer, so forcing them off
+	 * cannot disturb anything else.  panel_meizu_m2582.pwrcycle=1.
+	 */
+	if (pwrcycle && !ctx->pwrcycle_done &&
+	    regulator_is_enabled(ctx->supplies[ARRAY_SIZE(m2582_supplies) - 1].consumer)) {
+		for (i = ARRAY_SIZE(m2582_supplies) - 1; i >= 0; i--) {
+			regulator_force_disable(ctx->supplies[i].consumer);
+			msleep(3);
+		}
+		msleep(20);
+		dev_dbg(ctx->dev, "panel rails were already on: power-cycled them\n");
+	}
+	/*
+	 * Only the first init can inherit rails from the bootloader; a later
+	 * DPMS cycle already dropped them in unprepare(), so cycling again would
+	 * only add a delay to every screen wake.
+	 */
+	ctx->pwrcycle_done = true;
 
 	for (i = 0; i < ARRAY_SIZE(m2582_supplies); i++) {
 		ret = regulator_enable(ctx->supplies[i].consumer);
@@ -1457,7 +1794,7 @@ static int m2582_prepare(struct drm_panel *panel)
 	 * 0x70 PPS snapshot is part of it -- the bootloader's own XML ends with
 	 * the same three packets) therefore survives on Android and is lost here.
 	 */
-	if (!m2582_feature_opt_in("panelskip") &&
+	if (!skip_panel_init &&
 	    !m2582_feature_opt_in("noreset") &&
 	    !m2582_feature_opt_in("panelnoreset")) {
 		gpiod_set_value_cansleep(ctx->reset, 0);
@@ -1499,9 +1836,12 @@ static int m2582_prepare(struct drm_panel *panel)
 
 	m2582_patch_pps_version();
 
-	/* m2582.features=panelskip: keep the bootloader's DDIC programming */
-	ret = m2582_feature_opt_in("panelskip") ? 0 :
-	      m2582_send(ctx, m2582_on_cmds, ARRAY_SIZE(m2582_on_cmds));
+	ret = 0;
+	if (!skip_panel_init) {
+		ret = m2582_send(ctx, m2582_on_cmds, ARRAY_SIZE(m2582_on_cmds));
+		if (!ret)
+			ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
+	}
 
 	/*
 	 * The generated PPS, where the factory sends it: after the whole power-on
@@ -1525,7 +1865,30 @@ static int m2582_prepare(struct drm_panel *panel)
 		 * trio: without it the DDIC does not execute the tail 11/29 (bad
 		 * boots read back 0x0c instead of 0x9c).
 		 */
-		msleep(300);
+		msleep(M2582_WAKE_SETTLE_MS);
+		if (!skip_panel_init)
+			m2582_restore_panel_te(ctx);
+
+		/*
+		 * Arm the runtime check where the factory arms its own: as soon as
+		 * the panel is up, before the first frame is kicked off.
+		 */
+		if (ctx->mon_enabled) {
+			ctx->mon_bad = 0;
+			ctx->mon_announced = false;
+			schedule_delayed_work(&ctx->mon_work,
+					      msecs_to_jiffies(M2582_MON_FIRST_MS));
+		}
+
+		/*
+		 * The backlight framework may have asked for a level while the rails
+		 * were down (DPMS off, or the brightness restored before the first
+		 * modeset); the DDIC only hears it now.  The requested level, not
+		 * backlight_get_brightness(), which reports 0 while blanked.
+		 */
+		if (ctx->panel.backlight)
+			__m2582_backlight_update(ctx,
+				m2582_bl_to_dbv(ctx->panel.backlight->props.brightness));
 
 		/*
 		 * The rate a modeset asks for is the one its mode carries: the
@@ -1570,25 +1933,18 @@ static int m2582_prepare(struct drm_panel *panel)
 				rate_ret);
 	}
 
-	/*
-	 * m2582.features=dcsprobe: ask the DDIC a question before the SoC starts
-	 * pushing frames.  Nothing else in this driver reads from the panel, so
-	 * this is the window where a read cannot collide with the command
-	 * stream -- the same window the factory's own reg_read health check
-	 * runs in.
-	 */
-
-
-
-
-	/*
-	 * The power-on path stops where the factory bootloader's does: no page exit,
-	 * no brightness, no DCS read and no adaptive-refresh traffic after the set.
-	 * Extra traffic from the manufacturer page state the DDIC is left in has
-	 * been measured to leave the panel unable to put frames on screen.
-	 */
 out_unlock:
 	mutex_unlock(&ctx->lock);
+
+	/*
+	 * The power-on table is 107 DSI writes and each waits up to 1200 ms for
+	 * its DMA-done, so a run of lost interrupts does not fail the init -- it
+	 * makes it take minutes, with the display thread holding mode_config and
+	 * the panel frozen on its last frame.  Nothing else reports that.
+	 */
+	if (ktime_ms_delta(ktime_get(), t_start) > M2582_PREPARE_WARN_MS)
+		dev_warn(ctx->dev, "panel init took %lld ms\n",
+			 ktime_ms_delta(ktime_get(), t_start));
 
 	return ret;
 }
@@ -1602,6 +1958,13 @@ static int m2582_unprepare(struct drm_panel *panel)
 {
 	struct m2582_panel *ctx = container_of(panel, struct m2582_panel, panel);
 	int i;
+
+	/*
+	 * Stop the monitor before taking the lock it samples under: the work holds
+	 * that lock while it reads the DDIC, so cancelling from inside it would
+	 * wait for a work that is waiting for us.
+	 */
+	cancel_delayed_work_sync(&ctx->mon_work);
 
 	mutex_lock(&ctx->lock);
 	if (ctx->powered) {
@@ -1833,6 +2196,51 @@ static ssize_t m2582_dcs_write(struct file *f, const char __user *ubuf,
 	return ret < 0 ? ret : len;
 }
 
+/*
+ * On-demand capture of the same four reads the runtime check makes, with the
+ * raw bytes kept so two machines can compare states instead of summaries.
+ * Opening the file is the request -- there is no polling here.  The vendor has
+ * the same thing as debugfs_esd_trigger_check.
+ */
+static int m2582_ddic_state_show(struct seq_file *seq, void *unused)
+{
+	struct m2582_panel *ctx = seq->private;
+	struct m2582_mon_sample s = {};
+	char desc[128];
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->powered) {
+		mutex_unlock(&ctx->lock);
+		return -ENODEV;
+	}
+	m2582_mon_read(ctx, &s);
+	mutex_unlock(&ctx->lock);
+
+	m2582_mon_describe(&s, desc, sizeof(desc));
+	seq_printf(seq, "%s\nhealthy: %d\n", desc, m2582_mon_healthy(ctx, &s));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(m2582_ddic_state);
+
+/* Force one health sample now instead of waiting for the period. */
+static ssize_t m2582_check_write(struct file *f, const char __user *ubuf,
+				 size_t len, loff_t *off)
+{
+	struct m2582_panel *ctx = file_inode(f)->i_private;
+
+	if (!ctx->mon_enabled)
+		return -ENODEV;
+	schedule_delayed_work(&ctx->mon_work, 0);
+
+	return len;
+}
+
+static const struct file_operations m2582_check_fops = {
+	.write = m2582_check_write,
+	.llseek = noop_llseek,
+};
+
 static const struct file_operations m2582_dcs_fops = {
 	.write = m2582_dcs_write,
 	.llseek = noop_llseek,
@@ -1945,6 +2353,7 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	 * already in, so that the first m2582_set_rate() sends only a mode set.
 	 */
 	mutex_init(&ctx->lock);
+	INIT_DELAYED_WORK(&ctx->mon_work, m2582_mon_work);
 	ctx->family = 120;
 	ctx->min_hz = 30;
 
@@ -1955,6 +2364,13 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	 * where the vendor also refuses to go.
 	 */
 	ctx->ltpo_enabled = m2582_feature_opt_in("ltpo");
+	/*
+	 * On by default: this only ever acts on a DDIC that says it is not
+	 * displaying, and a boot without it is a boot that can come up dark with
+	 * nothing in the log.  m2582.disable=panelmon turns it off, which is
+	 * also how the repair path is A/B'd.
+	 */
+	ctx->mon_enabled = !m2582_feature_opt_out("panelmon");
 
 	drm_panel_add(&ctx->panel);
 
@@ -1965,6 +2381,16 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	}
 
+	if (ctx->mon_enabled) {
+		ctx->debugfs = debugfs_create_dir("m2582-panel", NULL);
+		debugfs_create_file("ddic-state", 0444, ctx->debugfs, ctx,
+				    &m2582_ddic_state_fops);
+		debugfs_create_file("dcs", 0200, ctx->debugfs, ctx,
+				    &m2582_dcs_fops);
+		debugfs_create_file("check", 0200, ctx->debugfs, ctx,
+				    &m2582_check_fops);
+	}
+
 	return 0;
 }
 
@@ -1972,6 +2398,7 @@ static void m2582_remove(struct mipi_dsi_device *dsi)
 {
 	struct m2582_panel *ctx = mipi_dsi_get_drvdata(dsi);
 
+	cancel_delayed_work_sync(&ctx->mon_work);
 	debugfs_remove_recursive(ctx->debugfs);
 	ctx->debugfs = NULL;
 	mipi_dsi_detach(dsi);
