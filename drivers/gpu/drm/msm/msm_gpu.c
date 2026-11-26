@@ -436,6 +436,7 @@ find_submit(struct msm_ringbuffer *ring, uint32_t fence)
 }
 
 static void retire_submits(struct msm_gpu *gpu);
+static void hangcheck_timer_reset(struct msm_gpu *gpu);
 
 static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **cmd)
 {
@@ -459,6 +460,30 @@ static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **
 		*cmd = kstrdup_quotable_cmdline(task, GFP_KERNEL);
 
 	put_task_struct(task);
+}
+
+static int msm_gpu_pm_get_sync(struct msm_gpu *gpu)
+{
+	struct device *dev = &gpu->pdev->dev;
+	int ret;
+
+	ret = pm_runtime_get_sync(dev);
+	if (ret >= 0)
+		return 0;
+
+	/*
+	 * A failed runtime_resume leaves power.runtime_error set, turning every
+	 * subsequent pm_runtime_get/put into a permanent -EINVAL wedge. Drop
+	 * the failed get's refcount, reset RPM status, and retry once.
+	 */
+	pm_runtime_put_noidle(dev);
+	pm_runtime_set_suspended(dev);
+
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0)
+		pm_runtime_set_suspended(dev);
+
+	return ret < 0 ? ret : 0;
 }
 
 static void recover_worker(struct kthread_work *work)
@@ -523,9 +548,9 @@ static void recover_worker(struct kthread_work *work)
 		msm_rd_dump_submit(priv->hangrd, submit, NULL);
 	}
 
-	/* Record the crash state */
-	pm_runtime_get_sync(&gpu->pdev->dev);
-	msm_gpu_crashstate_capture(gpu, submit, NULL, comm, cmd);
+	/* Record the crash state only if the GPU resumed cleanly */
+	if (pm_runtime_get_sync(&gpu->pdev->dev) >= 0)
+		msm_gpu_crashstate_capture(gpu, submit, NULL, comm, cmd);
 
 	memalloc_noreclaim_restore(noreclaim_flag);
 
@@ -559,23 +584,27 @@ static void recover_worker(struct kthread_work *work)
 
 	/*
 	 * Replay all remaining submits starting with highest priority
-	 * ring
+	 * ring, provided recovery brought the GPU back online.
 	 */
-	for (i = 0; i < gpu->nr_rings; i++) {
-		struct msm_ringbuffer *ring = gpu->rb[i];
-		unsigned long flags;
+	if (pm_runtime_active(&gpu->pdev->dev)) {
+		for (i = 0; i < gpu->nr_rings; i++) {
+			struct msm_ringbuffer *ring = gpu->rb[i];
+			unsigned long flags;
 
-		spin_lock_irqsave(&ring->submit_lock, flags);
-		list_for_each_entry(submit, &ring->submits, node) {
-			/*
-			 * If the submit uses an unusable vm make sure
-			 * we don't actually run it
-			 */
-			if (to_msm_vm(submit->vm)->unusable)
-				submit->nr_cmds = 0;
-			gpu->funcs->submit(gpu, submit);
+			spin_lock_irqsave(&ring->submit_lock, flags);
+			list_for_each_entry(submit, &ring->submits, node) {
+				/*
+				 * If the submit uses an unusable vm make sure
+				 * we don't actually run it
+				 */
+				if (to_msm_vm(submit->vm)->unusable)
+					submit->nr_cmds = 0;
+				gpu->funcs->submit(gpu, submit);
+			}
+			spin_unlock_irqrestore(&ring->submit_lock, flags);
 		}
-		spin_unlock_irqrestore(&ring->submit_lock, flags);
+	} else if (gpu->active_submits) {
+		hangcheck_timer_reset(gpu);
 	}
 
 	pm_runtime_put(&gpu->pdev->dev);
@@ -790,12 +819,13 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned long flags;
+	int ret;
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
-
-	msm_gpu_hw_init(gpu);
+	ret = msm_gpu_pm_get_sync(gpu);
+	if (!ret)
+		msm_gpu_hw_init(gpu);
 
 	submit->seqno = submit->hw_fence->seqno;
 
@@ -818,7 +848,8 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	gpu->active_submits++;
 	mutex_unlock(&gpu->active_lock);
 
-	gpu->funcs->submit(gpu, submit);
+	if (!ret)
+		gpu->funcs->submit(gpu, submit);
 	submit->ring->cur_ctx_seqno = submit->queue->ctx->seqno;
 
 	pm_runtime_put(&gpu->pdev->dev);

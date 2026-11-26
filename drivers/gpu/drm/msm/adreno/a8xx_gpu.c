@@ -931,22 +931,13 @@ void a8xx_recover(struct msm_gpu *gpu)
 	gpu->active_submits = 0;
 
 	/*
-	 * Do not ask for a synchronous power-off of the CX domain here.  The
-	 * vendor's kgsl never does -- it has no dev_pm_genpd_synced_poweroff()
-	 * call at all, only a notifier that observes the domain's own OFF
-	 * event.  mainline's version arms the next power-off to wait for the
-	 * GDSC to report itself collapsed, and that is a one-way trap on this
-	 * SoC: when the domain does not collapse, or when the suspend never
-	 * reaches the GDSC at all because the GMU device is already down, the
-	 * completion never fires, the flag is only cleared by a power-on that
-	 * never comes, and every later runtime suspend takes the synchronous
-	 * path and fails, leaving runtime_status=error for good.
-	 *
-	 * Nothing downstream needs the collapse: a6xx_gmu_resume() cold-boots
-	 * the GMU from scratch on every resume (TCM retention is never enabled
-	 * for a8xx), so the firmware re-initialises the GPU whether or not CX
-	 * dropped.  What the recovery does need is the GMU halted and GX
-	 * power-cycled, and a6xx_gmu_stop() does both on the suspend below.
+	 * Do not request a synchronous CX power-off.  The vendor's kgsl never
+	 * does; mainline's version arms the next power-off to wait for the GDSC
+	 * collapse, and that completion may never fire (the domain cannot
+	 * collapse, or the suspend never reaches the GDSC), wedging every later
+	 * runtime suspend with runtime_status=error.  Nothing needs the collapse:
+	 * a6xx_gmu_resume() cold-boots the GMU, and a6xx_gmu_stop() below halts
+	 * it and power-cycles GX.
 	 */
 
 	/* Drop the rpm refcount from active submits */
@@ -954,14 +945,28 @@ void a8xx_recover(struct msm_gpu *gpu)
 		pm_runtime_put(&gpu->pdev->dev);
 
 	/* And the final one from recover worker */
-	pm_runtime_put_sync(&gpu->pdev->dev);
+	if (pm_runtime_put_sync(&gpu->pdev->dev) < 0 ||
+	    READ_ONCE(gpu->pdev->dev.power.runtime_error))
+		pm_runtime_set_suspended(&gpu->pdev->dev);
 
 	pm_runtime_use_autosuspend(&gpu->pdev->dev);
 
-	if (active_submits)
-		pm_runtime_get(&gpu->pdev->dev);
+	if (pm_runtime_get_sync(&gpu->pdev->dev) < 0) {
+		pm_runtime_put_noidle(&gpu->pdev->dev);
+		pm_runtime_set_suspended(&gpu->pdev->dev);
+		if (pm_runtime_get_sync(&gpu->pdev->dev) < 0) {
+			pm_runtime_set_suspended(&gpu->pdev->dev);
+			if (active_submits)
+				pm_runtime_get_noresume(&gpu->pdev->dev);
+			gpu->active_submits = active_submits;
+			mutex_unlock(&gpu->active_lock);
+			a6xx_gpu->hung = false;
+			return;
+		}
+	}
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	if (active_submits)
+		pm_runtime_get_noresume(&gpu->pdev->dev);
 
 	gpu->active_submits = active_submits;
 	mutex_unlock(&gpu->active_lock);

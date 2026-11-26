@@ -5,7 +5,7 @@
 #include <linux/clk.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/interconnect.h>
-#include <linux/meizu-m2582.h>
+#include <linux/ktime.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -67,17 +67,9 @@ static irqreturn_t a6xx_hfi_irq(int irq, void *data)
 
 	status = gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO);
 	/*
-	 * Clear everything the firmware reported.  This is the shape of the
-	 * image that renders on this board (build 1020-0001, cold boot:
-	 * kmscube at 120.4 fps, zero HFI timeouts, zero hangchecks) and of the
-	 * 10-07 build before it.
-	 *
-	 * The 10-18 rewrite cleared only 0x8006 so as not to race
-	 * a6xx_hfi_wait_for_msg_interrupt() for the MSGQ bit.  That concern is
-	 * real in principle, but the narrow clear was never part of a build
-	 * that rendered, while leaving any other status bit set keeps the
-	 * level-triggered line asserted and re-enters this handler.  The A/B
-	 * between the two is an open item (spec §120.5), not a settled one.
+	 * Clear everything the firmware reported: any status bit left set keeps
+	 * the level-triggered line asserted and re-enters this handler.  This
+	 * also clears MSGQ, which the HFI message wait polls.
 	 */
 	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, status);
 	if (status & BIT(2))
@@ -309,6 +301,8 @@ static int a6xx_gmu_start(struct a6xx_gmu *gmu)
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
 	u32 mask, reset_val, val;
+	ktime_t t0;
+	s64 elapsed_us;
 	int ret;
 
 	val = gmu_read(gmu, REG_A6XX_GMU_CM3_DTCM_START + 0xff8);
@@ -339,14 +333,11 @@ static int a6xx_gmu_start(struct a6xx_gmu *gmu)
 
 
 	/*
-	 * The reset pulse erases the cache configuration a6xx_gmu_power_config()
-	 * set up, and the firmware's boot walk then fails its cache handshake.
-	 * Re-apply it while the CM3 is still held in reset: the vendor does the
-	 * same (gen8_gmu_register_config writes 0x1f40f/0x1f400/0x1f401 before
-	 * gen8_gmu_device_start writes 0 to CM3_SYSRESET), and doing it after the
-	 * release races the boot walk -- the firmware starts executing at the
-	 * MMIO write, so whether it sees this configuration depends on whether
-	 * the CPU wins the race.
+	 * The reset pulse erases the cache configuration set up by
+	 * a6xx_gmu_power_config(), and the firmware's boot walk then fails its
+	 * cache handshake.  Re-apply it while the CM3 is still held in reset, as
+	 * the vendor does in gen8_gmu_register_config(): after the release it
+	 * would race the boot walk, which starts executing at the MMIO write.
 	 */
 	gmu_write(gmu, REG_A6XX_GMU_SYS_BUS_CONFIG, 0x1);
 	gmu_write(gmu, REG_A6XX_GMU_ICACHE_CONFIG, 0x1);
@@ -354,15 +345,29 @@ static int a6xx_gmu_start(struct a6xx_gmu *gmu)
 	/* the configuration has to be visible before the CM3 is released */
 	wmb();
 
+	t0 = ktime_get();
 	gmu_write(gmu, REG_A6XX_GMU_CM3_SYSRESET, 0);
 
+	/* Vendor gen8_gmu_device_start polls CM3_FW_INIT_RESULT up to 100 ms */
 	ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_CM3_FW_INIT_RESULT, val,
-		(val & mask) == reset_val, 100, 10000);
+		(val & mask) == reset_val, 100,
+		adreno_is_a8xx(adreno_gpu) ? 100000 : 10000);
+	elapsed_us = ktime_us_delta(ktime_get(), t0);
 
 	if (ret) {
-		DRM_DEV_ERROR(gmu->dev, "GMU firmware initialization timed out\n");
+		DRM_DEV_ERROR(gmu->dev,
+			"GMU firmware initialization timed out (%lld us, init=0x%x/0x%x==0x%x ao=0x%x g2h=0x%x cfg=0x%x)\n",
+			elapsed_us, val, mask, reset_val,
+			gmu_read(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_STATUS),
+			gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO),
+			gmu_read(gmu, REG_A6XX_GMU_CM3_CFG));
 		return ret;
 	}
+
+	if (elapsed_us > 50000)
+		dev_warn(gmu->dev,
+			 "GMU firmware init slow: %lld us (init=0x%x)\n",
+			 elapsed_us, val);
 
 	/*
 	 * Only a firmware that reached its init result counts as started: the
@@ -711,22 +716,11 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
 
 	/*
 	 * Skip the handshake only until the firmware has started once, then run
-	 * it on every power collapse.
-	 *
-	 * This is the vendor's sequence and it is what the build that renders
-	 * on this board does: its log shows "rscc stop ok" at its first
-	 * collapse 3.06 s into boot, and at the next resume the wake has been
-	 * deferred to a6xx_gmu_fw_start with the sleep bit still set ("slept=1"
-	 * in that build's probe), i.e. the wake ran.  With upstream's gate --
-	 * which clears GMU_STATUS_FW_START on the first collapse and returns --
-	 * neither half ever runs after boot: PDC_SLEEP is never set, so
-	 * a6xx_rpmh_start() returns immediately and the RSC is never woken.
-	 *
-	 * Measured 2026-10-19 on the image that kept upstream's gate: the first
-	 * submission after the boot-time collapse dies in
-	 * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) with the status stuck at BIT(2),
-	 * the CP never leaves rptr 0, and a8xx_recover() then fails with
-	 * "cx gdsc didn't collapse".
+	 * it on every power collapse, as the vendor does.  Upstream's gate clears
+	 * GMU_STATUS_FW_START on the first collapse, after which PDC_SLEEP is
+	 * never set again, a6xx_rpmh_start() returns immediately and the RSC is
+	 * never woken: the first submission after the boot-time collapse then
+	 * dies in a6xx_gmu_set_oob(GMU_OOB_GPU_SET).
 	 */
 	if (!test_bit(GMU_STATUS_FW_START, &gmu->status))
 		return;
@@ -1075,11 +1069,9 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 		gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, 0xffffffff);
 		gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR, 0xffffffff);
 		/*
-		 * The value the image that renders on this board has, and the
-		 * one the 10-07 build had: mainline's ~A6XX_HFI_IRQ_MASK, read
-		 * back as 0xff7fffff.  The 10-18 rewrite's 0xffff8009 was part
-		 * of no image that ever rendered, so it is not restored here;
-		 * spec §120.5 records the A/B as open.
+		 * Value read back from mainline's ~A6XX_HFI_IRQ_MASK on a
+		 * working boot; 0xffff8009 is not restored because no working
+		 * boot used it.
 		 */
 		gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, 0xff7fffff);
 		gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, 0xffffffd6);
@@ -1679,22 +1671,12 @@ int a6xx_gmu_stop(struct a6xx_gpu *a6xx_gpu)
 		a6xx_gmu_shutdown(gmu);
 
 	/*
-	 * Drop GX only now, not before the shutdown above.
-	 *
-	 * a6xx_gmu_shutdown() opens with a GPU_SET OOB handshake -- the "dummy
-	 * handshake" that keeps the firmware's internal power state sane when
-	 * the GPU was resumed but never initialised -- and the GMU cannot
-	 * acknowledge a request about the GPU core once GX is gone: the
-	 * interrupt info register reads back 0x0 and the handshake times out,
-	 * which sends the whole suspend down the force_off path (CM3 reset
-	 * instead of PREPARE_SLUMBER).  Measured on this board: two timeouts
-	 * and a forced power-off on every runtime suspend.
-	 *
-	 * The vendor reaches GX last.  gen8_gmu_power_off runs its RSCC sleep
-	 * sequence, halts GBIF, stops the HFI and only then enters
-	 * gen8_gmu_suspend(), which is where the GX rail is toggled; CX is
-	 * dropped after the clocks.  This is that order, with the clocks and
-	 * the CX (GMU) domain handled below.
+	 * Drop GX only after the shutdown above: a6xx_gmu_shutdown() opens with
+	 * a GPU_SET OOB handshake, and the GMU cannot acknowledge a request
+	 * about the GPU core once GX is gone -- the handshake times out and the
+	 * whole suspend falls back to the force_off path.  The vendor reaches GX
+	 * last as well (gen8_gmu_suspend(), after the RSCC sleep sequence, GBIF
+	 * halt and HFI stop).
 	 */
 	a6xx_gmu_gxpd_put(gmu);
 
@@ -2534,15 +2516,13 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 		return ret;
 
 	/*
-	 * Set the GMU idle level.  On this board IFPC is a boot-time opt-in
-	 * rather than a catalog quirk, because the collapse is what made the CX
-	 * domain unrecoverable until the RSC/sentinel fixes landed.  The flag is
-	 * kept on the instance: a6xx_progress() and a6xx_get_rptr() must not
-	 * touch GX registers once the firmware may have collapsed them.
+	 * IFPC is forced off on this board rather than taken from the catalog:
+	 * collapsing GX made the CX domain unrecoverable, and with IFPC on every
+	 * shader draw silently does nothing.  The flag is kept on the instance
+	 * because a6xx_progress() and a6xx_get_rptr() must not touch GX
+	 * registers once the firmware may have collapsed them.
 	 */
 	if (of_machine_is_compatible("meizu,m2582"))
-		/* Must stay off on this board: with IFPC on, clears still work but
-		 * every shader draw silently does nothing (2026-11-01). */
 		a6xx_gpu->ifpc = false;
 	else
 		a6xx_gpu->ifpc = adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC;

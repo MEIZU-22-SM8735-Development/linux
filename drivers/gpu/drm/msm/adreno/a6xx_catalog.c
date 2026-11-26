@@ -2372,28 +2372,19 @@ DECLARE_ADRENO_REGLIST_PIPE_LIST(a840_dyn_pwrup_reglist);
  * for SQE/AQE/ZAP and gen80600 for the GMU.
  */
 
-/* GEN8_VSC_KMD_DBG_ECO_CNTL has no mainline name and is the one entry of the
- * vendor's list that is not transcribed here. */
+/*
+ * GEN8_VSC_KMD_DBG_ECO_CNTL has no mainline name and is the one entry of the
+ * vendor's list that is not transcribed here.
+ */
 
 /*
- * Power-collapse register lists for gen8_6_0, transcribed value for value from
- * the vendor's msm_kgsl.ko (8.x family, chip 0x44030000):
- *
- *	a825_pwrup_reglist	.rodata gen8_pwrup_reglist,	 22 entries
- *	a825_ifpc_reglist	.rodata gen8_ifpc_pwrup_reglist,	81 entries
- *
- * The vendor selects between these and the gen8_3_0 pair at runtime: the code
- * at .text+0xd68 of gen8_start compares the GPU version against 0x00080300 and
- * picks the 3.0 lists only on equality, so an 8.6.0 part uses the generic pair.
- * Both arrays are lists of dword register offsets; the CP reads their current
- * values at hw_init and restores them when the domain comes back, so no values
- * belong here.
- *
- * a825_pwrup_reglist is the vendor's gen8_pwrup_reglist (the IFPC+preemption
- * set) and a825_ifpc_reglist its gen8_ifpc_pwrup_reglist (the IFPC-only set).
- * a8xx_patch_pwrup_reglist() uploads them only when IFPC is on, so an image
- * without m2582.features=gpuifpc keeps the 0/0 list lengths the verified
- * baseline had.
+ * Power-collapse register lists for gen8_6_0, transcribed from the vendor's
+ * msm_kgsl.ko: a825_pwrup_reglist is its gen8_pwrup_reglist (IFPC +
+ * preemption) and a825_ifpc_reglist its gen8_ifpc_pwrup_reglist (IFPC only).
+ * The vendor picks the gen8_3_0 pair only when the GPU version equals
+ * 0x00080300, so an 8.6.0 part uses these generic lists.  Entries are dword
+ * register offsets; the CP reads their values at hw_init and restores them
+ * when the domain comes back, so no values belong here.
  */
 static const u32 a825_pwrup_reglist_regs[] = {
 	0x00e01, 0x00e10, 0x00e12, 0x00e04, 0x00f01, 0x00f02,
@@ -2582,16 +2573,11 @@ static const struct adreno_info a8xx_gpus[] = {
 	.gmem = SZ_2M + SZ_256K + SZ_128K,
 	.inactive_period = DRM_MSM_INACTIVE_PERIOD,
 	/*
-	 * ADRENO_QUIRK_IFPC is deliberately not part of .quirks: the bits are
-	 * const, and on this board IFPC is a boot-time opt-in
-	 * (m2582.features=gpuifpc) so that it can be brought up as one variable.
-	 * a6xx_gmu_init() turns it on for this machine by setting the
-	 * per-instance flag the rest of the driver reads.
-	 *
-	 * ADRENO_QUIRK_PREEMPTION stays off, keeping nr_rings at 1: four rings
-	 * make the CP preempt between them, and that path consumes the
-	 * dyn_pwrup_reglist this entry does not carry (the vendor's dyn list is
-	 * per-pipe and only needed with concurrent binning).
+	 * ADRENO_QUIRK_IFPC is deliberately not in .quirks: quirks are const,
+	 * and a6xx_gmu_init() decides IFPC per board instead.
+	 * ADRENO_QUIRK_PREEMPTION stays off to keep nr_rings at 1: its
+	 * dyn_pwrup_reglist is per-pipe, only needed with concurrent binning,
+	 * and not carried here.
 	 */
 	.quirks = ADRENO_QUIRK_HAS_CACHED_COHERENT |
 		  ADRENO_QUIRK_HAS_HW_APRIV,
@@ -2633,15 +2619,11 @@ static const struct adreno_info a8xx_gpus[] = {
 	},
 	.preempt_record_size = 3372 * SZ_1K,	/* vendor ctxt_record_size */
 	/*
-	 * The QFPROM gpu_speed_bin cell on this board reads 0xf2 (242).  Both
-	 * fuses map to the same power-level table: the vendor's
-	 * qcom,gpu-pwrlevels-0 (fuse 0) and its -2 (fuse 0xf2) list the same
-	 * eleven levels down to the same RPMh corners, bus indices and ACD
-	 * values, so there is only one supported-hw bit to describe.  Without
-	 * this entry the fuse still reads fine but fuse_to_supp_hw() misses it
-	 * and the driver logs "missing support for speed-bin: 242" before
-	 * falling back to exactly this bit -- the table is right either way,
-	 * only the message was not.
+	 * The QFPROM gpu_speed_bin cell reads 0xf2 (242); the vendor's
+	 * qcom,gpu-pwrlevels-0 and -2 map to the same eleven levels, RPMh
+	 * corners, bus indices and ACD values, so both fuses share this
+	 * supported-hw bit.  Without it fuse_to_supp_hw() warns "missing support
+	 * for speed-bin: 242" and falls back to the same table.
 	 */
 	.speedbins = ADRENO_SPEEDBINS(
 		{ 0x00, 0 },

@@ -58,9 +58,9 @@ struct a6xx_info {
 	const struct a6xx_bcm *bcms;
 	/*
 	 * GPU DDR bandwidth per GPU OPP entry, in KBps, ordered by ascending
-	 * frequency.  The vendor keeps this in its power-level table and votes it
-	 * from the GMU; board code uses it when m2582.features=gpubw is given, so
-	 * the OPP table itself stays free of interconnect paths.
+	 * frequency.  The vendor keeps this in its power-level table and votes
+	 * it from the GMU; keeping it out of the OPP table leaves the
+	 * interconnect paths to board code.
 	 */
 };
 
@@ -91,10 +91,9 @@ struct a6xx_gpu {
 	bool uses_gmem;
 	bool skip_save_restore;
 	/*
-	 * IFPC is on for this instance.  It is not a quirk bit because on this
-	 * board it is a boot-time opt-in (m2582.features=gpuifpc).  Every reader
-	 * has to agree with the GMU about whether the GX domain may have
-	 * collapsed, so the decision is made once, in a6xx_gmu_init().
+	 * IFPC is on for this instance.  It is not a quirk bit because it is
+	 * decided per board in a6xx_gmu_init(); every reader has to agree with
+	 * the GMU about whether the GX domain may have collapsed.
 	 */
 	bool ifpc;
 
