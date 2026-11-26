@@ -2263,7 +2263,7 @@ static void qca_power_off(struct hci_uart *hu)
 		pwrseq_power_off(power->pwrseq);
 		set_bit(QCA_BT_OFF, &qca->flags);
 		return;
-        }
+	}
 
 	switch (soc_type) {
 	case QCA_WCN3988:
@@ -2541,7 +2541,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 			return PTR_ERR(qcadev->susclk);
 		}
 	}
-	
+
 	err = hci_uart_register_device(&qcadev->serdev_hu, &qca_proto);
 	if (err) {
 		BT_ERR("serdev registration failed");
@@ -2752,6 +2752,12 @@ static int __maybe_unused qca_suspend(struct device *dev)
 		goto error;
 	}
 
+	/*
+	 * The vendor's BT power sequencer gates the RF sleep clock across
+	 * suspend; do the same so it does not stay on for the whole sleep,
+	 * and remember that it is down so qca_regulator_disable() does not
+	 * disable it a second time.
+	 */
 	if (qcadev->btsoc_type == QCA_WCN7850 && qcadev->susclk &&
 	    qcadev->bt_power && qcadev->bt_power->vregs_on &&
 	    !qcadev->susclk_suspended) {
@@ -2805,12 +2811,11 @@ static const struct of_device_id qca_bluetooth_of_match[] = {
 	{ .compatible = "qcom,wcn6855-bt", .data = &qca_soc_data_wcn6855},
 	{ .compatible = "qcom,wcn7850-bt", .data = &qca_soc_data_wcn7850},
 	/*
-	 * WCN7750 is the same generation as the WCN7850 and its Bluetooth core
-	 * is the same one, reached the same way over UART; the vendor's own
-	 * module (vendor-ref/meizu-stock/.../btpower.ko) names the part
-	 * "qcom,wcn7750-bt", and the factory device tree's bluetooth node uses
-	 * that compatible.  The supplies the driver asks for are exactly the
-	 * ones that node provides, so the WCN7850's data applies unchanged.
+	 * The WCN7750 shares the WCN7850's Bluetooth core and is reached the
+	 * same way over UART. The vendor's Bluetooth power module names the
+	 * part "qcom,wcn7750-bt", and the factory device tree uses that
+	 * compatible with exactly the supplies this driver asks for, so the
+	 * WCN7850 data applies unchanged.
 	 */
 	{ .compatible = "qcom,wcn7750-bt", .data = &qca_soc_data_wcn7850},
 	{ /* sentinel */ }

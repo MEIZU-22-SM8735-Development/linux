@@ -1221,7 +1221,11 @@ static int qcom_geni_serial_port_setup(struct uart_port *uport)
 
 	writel(rxstale, uport->membase + SE_UART_RX_STALE_CNT);
 
-	/* The SM8735 boot firmware leaves the UART input routing incomplete. */
+	/*
+	 * The SM8735 boot firmware leaves the UART input routing incomplete;
+	 * the vendor driver programs 0x431c into IO_MACRO_CTRL unconditionally
+	 * on the SE DMA path, so force that value for this SoC.
+	 */
 	pin_swap = port->dev_data->io_macro_ctrl ?:
 		readl(uport->membase + SE_UART_IO_MACRO_CTRL);
 	if (port->rx_tx_swap) {
@@ -1232,7 +1236,7 @@ static int qcom_geni_serial_port_setup(struct uart_port *uport)
 		pin_swap &= ~DEFAULT_IO_MACRO_IO0_IO1_MASK;
 		pin_swap |= IO_MACRO_IO0_SEL;
 	}
-	/* Configure this register if RX-TX, CTS-RTS pins are swapped */
+	/* Configure this register for a fixed SoC value or swapped pins */
 	if (port->dev_data->io_macro_ctrl || port->rx_tx_swap || port->cts_rts_swap)
 		writel(pin_swap, uport->membase + SE_UART_IO_MACRO_CTRL);
 

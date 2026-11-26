@@ -1470,6 +1470,13 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 	ath12k_pci_msi_disable(ab_pci);
 	ath12k_mhi_stop(ab_pci, is_suspend);
 	clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
+
+	/*
+	 * A global reset on system suspend leaves the endpoint unable to
+	 * acknowledge PME_Turn_Off, so L2 entry times out. Keep the device
+	 * up and only clear the local wake register here; the link is reset
+	 * again by ath12k_pci_power_up() on resume.
+	 */
 	if (!is_suspend)
 		ath12k_pci_sw_reset(ab_pci->ab, false);
 	else
