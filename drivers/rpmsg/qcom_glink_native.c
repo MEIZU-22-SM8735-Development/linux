@@ -1179,12 +1179,10 @@ void qcom_glink_native_rx(struct qcom_glink *glink)
 	int ret = 0;
 
 	/*
-	 * Do not report a wakeup from here.  The ADSP keeps this channel busy
-	 * with responses to our own requests (about six messages a second on
-	 * this board), and one abort per suspend window is enough to cut every
-	 * s2idle short.  The notifications that must wake the APSS are handled
-	 * where they are recognised -- ucsi_glink's UCSI notification and
-	 * qcom_battmgr's USB property change.
+	 * No pm_wakeup_dev_event() here: the ADSP answers our own requests on
+	 * this channel several times a second, which would abort every s2idle
+	 * window. Real wakeups are reported by the consumers that recognise
+	 * them, ucsi_glink and qcom_battmgr.
 	 */
 
 	/* To wakeup any blocking writers */

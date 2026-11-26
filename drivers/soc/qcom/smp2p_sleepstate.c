@@ -14,16 +14,11 @@
 
 /*
  * Handshake with the ADSP about the APSS sleep state.
- *
- * Outbound ("sleepstate" entry): bit 12 is the APSS-awake bit.  The vendor
- * module hard-codes the same bit, and the vendor tree passes 0 in the
- * smem-states specifier, so the bit number is a property of the protocol and
- * not of the DT.
- *
- * Inbound ("sleepstate_see" entry): bit 0.  The vendor node declares
- * "interrupts = <0 0>" against that entry and the driver looks the interrupt
- * up by name; the driver only uses it as a "remote processor is awake" wakeup
- * notification.
+ * Outbound ("sleepstate"): bit 12 is the APSS-awake bit. The vendor module
+ * hard-codes the same bit and its DT passes 0 as the bit number, so the bit is
+ * part of the protocol, not of the DT.
+ * Inbound ("sleepstate_see"): bit 0, used only as a "remote processor is
+ * awake" notification that aborts an in-progress s2idle.
  */
 #define SLEEPSTATE_AWAKE_BIT	12
 #define SLEEPSTATE_WAKEUP_MS	200
@@ -69,11 +64,9 @@ static irqreturn_t smp2p_sleepstate_cb(int irq, void *data)
 	struct qcom_smp2p_sleepstate *ss = data;
 
 	/*
-	 * The ADSP asserts this when it becomes busy again.  Report it as a
-	 * wakeup event so an in-progress s2idle is aborted instead of being
-	 * resumed silently; without it the APSS stays asleep until some other
-	 * wake source fires and the remote processor's message is only
-	 * delivered afterwards.
+	 * The ADSP asserts this when it becomes busy again. Report it as a wakeup
+	 * event so an in-progress s2idle is aborted instead of being resumed
+	 * silently and the message delivered only after the next wake source.
 	 */
 	pm_wakeup_ws_event(ss->ws, SLEEPSTATE_WAKEUP_MS, false);
 
