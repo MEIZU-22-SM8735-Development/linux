@@ -22,6 +22,7 @@
 
 #include <soc/qcom/cmd-db.h>
 #include <soc/qcom/rpmh.h>
+#include <soc/qcom/rpmhpd.h>
 
 /* One command DB aux data entry per level. */
 #define ARC_LEVEL_SIZE		2
@@ -65,6 +66,7 @@ struct rpmh_arc {
 	int			level_count;
 	u32			level[ARC_MAX_LEVELS];
 	bool			voted;
+	bool			use_rpmhpd;
 	u32			level_sent;
 	int			num_vregs;
 	struct rpmh_arc_vreg	*vregs;
@@ -144,12 +146,9 @@ static int rpmh_arc_aggregate(struct rpmh_arc *arc)
 		return -1;
 
 	/*
-	 * The vendor's live FDT floors cx.lvl with a proxy consumer
-	 * (qcom,proxy-consumer-voltage = <0x180 0xffff>, live-fdt.dts:2500);
-	 * this driver and rpmhpd both write res_name "cx.lvl".  No floor here:
-	 * the aggregate has to reach level 0 for the last consumer's stop to
-	 * switch the rail off; with such a floor the CX GDSC was measured at
-	 * gdscr state=2, cfg=050e0000, PWR_ON_STATUS clear.
+	 * No floor when there is no vote: the aggregate has to reach level 0 for
+	 * the last consumer's stop to switch the rail off, and the vendor's
+	 * proxy-consumer floor on cx.lvl left the CX GDSC unable to power down.
 	 */
 
 	return sel;
@@ -172,6 +171,22 @@ static int rpmh_arc_send(struct rpmh_arc *arc)
 	lockdep_assert_held(&arc->lock);
 
 	sel = rpmh_arc_aggregate(arc);
+	if (arc->use_rpmhpd) {
+		u32 vlvl = sel < 0 ? 0 : arc->level[sel];
+
+		if (arc->voted && arc->level_sent == vlvl)
+			return 0;
+
+		ret = rpmhpd_set_arc_floor(arc->resource, vlvl,
+					   arc->always_wait_for_ack);
+		if (ret)
+			return ret;
+
+		arc->voted = true;
+		arc->level_sent = vlvl;
+		return 0;
+	}
+
 	if (sel < 0)
 		return 0;
 
@@ -181,11 +196,10 @@ static int rpmh_arc_send(struct rpmh_arc *arc)
 
 	/*
 	 * Vote asynchronously unless the resource wants the ack: rpmh_write()
-	 * waits on the TCS completion with no timeout, and a blocking raise
-	 * from the GPU's resume path wedges the board (the CX rail reads
-	 * disabled at the GDSC's "up pre" point, so the enable really is a
-	 * raise).  The vendor bounds that wait -- kgsl_pwrctrl_enable_cx_gdsc
-	 * waits 1250 ms and carries on; a bounded wait would need a completion.
+	 * waits on the TCS completion with no timeout, and a blocking raise from
+	 * the GPU's resume path wedges the board.  The vendor bounds that wait
+	 * (kgsl_pwrctrl_enable_cx_gdsc, 1250 ms) and carries on; a bounded wait
+	 * here would need a completion.
 	 */
 	if (arc->always_wait_for_ack)
 		ret = rpmh_write(arc->dev, RPMH_ACTIVE_ONLY_STATE, &cmd, 1);
@@ -401,6 +415,11 @@ static int rpmh_arc_probe(struct platform_device *pdev)
 	ret = rpmh_arc_load_levels(arc);
 	if (ret)
 		return ret;
+
+	ret = rpmhpd_set_arc_floor(arc->resource, 0, arc->always_wait_for_ack);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+	arc->use_rpmhpd = !ret;
 
 	for_each_available_child_of_node(dev->of_node, child)
 		count++;

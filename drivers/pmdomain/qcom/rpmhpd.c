@@ -14,6 +14,7 @@
 #include <linux/pm_opp.h>
 #include <soc/qcom/cmd-db.h>
 #include <soc/qcom/rpmh.h>
+#include <soc/qcom/rpmhpd.h>
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/power/qcom,rpmhpd.h>
 
@@ -57,6 +58,8 @@ struct rpmhpd {
 	bool		enabled;
 	const char	*res_name;
 	u32		addr;
+	unsigned int	ext_corner;
+	struct list_head list;
 	bool		state_synced;
 	bool            skip_retention_level;
 };
@@ -67,6 +70,8 @@ struct rpmhpd_desc {
 };
 
 static DEFINE_MUTEX(rpmhpd_lock);
+static LIST_HEAD(rpmhpd_pds);
+static bool rpmhpd_ready;
 
 /* RPMH powerdomains */
 
@@ -983,7 +988,8 @@ static void to_active_sleep(struct rpmhpd *pd, unsigned int corner,
  * We send ACTIVE_ONLY votes for resources without any peers. For others,
  * which have an active only peer, all 3 votes are sent.
  */
-static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
+static int _rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner,
+				    bool allow_sync)
 {
 	int ret;
 	struct rpmhpd *peer = pd->peer;
@@ -991,9 +997,14 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 	unsigned int this_active_corner = 0, this_sleep_corner = 0;
 	unsigned int peer_active_corner = 0, peer_sleep_corner = 0;
 	unsigned int peer_enabled_corner;
+	unsigned int ext_corner = max(pd->ext_corner, peer ? peer->ext_corner : 0);
 
 	if (pd->state_synced) {
 		to_active_sleep(pd, corner, &this_active_corner, &this_sleep_corner);
+		if (ext_corner > this_active_corner)
+			this_active_corner = ext_corner;
+		if (!pd->active_only && ext_corner > this_sleep_corner)
+			this_sleep_corner = ext_corner;
 	} else {
 		/* Clamp to highest corner if sync_state hasn't happened */
 		this_active_corner = pd->level_count - 1;
@@ -1006,10 +1017,10 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 				&peer_sleep_corner);
 	}
 
-	active_corner = max(this_active_corner, peer_active_corner);
+	active_corner = max3(this_active_corner, peer_active_corner, ext_corner);
 
 	ret = rpmhpd_send_corner(pd, RPMH_ACTIVE_ONLY_STATE, active_corner,
-				 active_corner > pd->active_corner);
+				 allow_sync && active_corner > pd->active_corner);
 	if (ret)
 		return ret;
 
@@ -1023,7 +1034,8 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 		if (ret)
 			return ret;
 
-		sleep_corner = max(this_sleep_corner, peer_sleep_corner);
+		sleep_corner = max3(this_sleep_corner, peer_sleep_corner,
+				    ext_corner);
 
 		return rpmhpd_send_corner(pd, RPMH_SLEEP_STATE, sleep_corner,
 					  false);
@@ -1031,6 +1043,64 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 
 	return ret;
 }
+
+static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
+{
+	return _rpmhpd_aggregate_corner(pd, corner, true);
+}
+
+/**
+ * rpmhpd_set_arc_floor() - apply an external ARC floor vote on an RPMh PD
+ * @res_name: RPMh ARC resource name (e.g. "cx.lvl")
+ * @vlvl: RPMH_REGULATOR_LEVEL_* floor, or 0 to drop the vote
+ * @wait_for_ack: wait for the RPMh ACK when raising the corner
+ *
+ * Aggregated with the genpd vote so either side cannot reset the other's.
+ *
+ * Return: 0 on success, -EPROBE_DEFER if rpmhpd is not probed yet, -ENODEV
+ * if @res_name is not managed by rpmhpd, or a negative errno.
+ */
+int rpmhpd_set_arc_floor(const char *res_name, u32 vlvl, bool wait_for_ack)
+{
+	struct rpmhpd *pd = NULL, *iter;
+	unsigned int ext_corner = 0, corner;
+
+	guard(mutex)(&rpmhpd_lock);
+
+	if (!rpmhpd_ready)
+		return -EPROBE_DEFER;
+
+	list_for_each_entry(iter, &rpmhpd_pds, list) {
+		if (!strcmp(iter->res_name, res_name)) {
+			pd = iter;
+			break;
+		}
+	}
+	if (!pd)
+		return -ENODEV;
+
+	if (vlvl) {
+		unsigned int i;
+
+		for (i = 0; i < pd->level_count; i++)
+			if (vlvl <= pd->level[i])
+				break;
+		if (i == pd->level_count)
+			i--;
+		if (i < pd->enable_corner)
+			i = pd->enable_corner;
+		ext_corner = i;
+	}
+
+	if (pd->ext_corner == ext_corner)
+		return 0;
+
+	pd->ext_corner = ext_corner;
+	corner = pd->enabled ? max(pd->corner, pd->enable_corner) : 0;
+
+	return _rpmhpd_aggregate_corner(pd, corner, wait_for_ack);
+}
+EXPORT_SYMBOL_GPL(rpmhpd_set_arc_floor);
 
 static int rpmhpd_power_on(struct generic_pm_domain *domain)
 {
@@ -1206,7 +1276,18 @@ static int rpmhpd_probe(struct platform_device *pdev)
 					       &rpmhpds[i]->pd);
 	}
 
-	return of_genpd_add_provider_onecell(pdev->dev.of_node, data);
+	ret = of_genpd_add_provider_onecell(pdev->dev.of_node, data);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&rpmhpd_lock);
+	for (i = 0; i < num_pds; i++) {
+		if (rpmhpds[i] && !rpmhpds[i]->active_only)
+			list_add_tail(&rpmhpds[i]->list, &rpmhpd_pds);
+	}
+	rpmhpd_ready = true;
+
+	return 0;
 }
 
 static void rpmhpd_sync_state(struct device *dev)
