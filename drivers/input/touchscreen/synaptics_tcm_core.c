@@ -2,18 +2,10 @@
 /*
  * Synaptics TouchComm (TCM) touchscreen driver, protocol core.
  *
- * This part is bus agnostic: synaptics_tcm_spi.c provides the SPI read/write
- * pair plus the power and reset wiring.
- *
- * Two protocol generations are implemented.  The part on this board is an
- * S3910 and speaks TouchComm v1; the v2 path is the one recovered from the
- * vendor module synaptics_tcm2_ts.ko of the Meizu 22 (SM8735), which is an
- * ET_REL object, so every "vendor .text+0x..." citation below is its symbol
- * value, i.e. file offset = sh_offset(.text) + st_value.  v1 follows the
- * reference implementation in vendor-ref/oneplus-dt/.../s3910/tcm/
- * synaptics_touchcom_core_v1.c, whose values are cited at the constants they
- * define; where the two agree with the bytes measured on this board, the
- * measured exchange is quoted as well.
+ * Bus agnostic: synaptics_tcm_spi.c provides the SPI read/write pair plus
+ * power and reset wiring.  Both generations are implemented; the S3910 on
+ * this board speaks v1 and v2 is kept for v2 parts.  Vendor .text offsets
+ * below are ET_REL symbol values.
  */
 
 #include <linux/delay.h>
@@ -23,7 +15,6 @@
 #include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
-#include <linux/module.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 
@@ -48,16 +39,12 @@
 #define TCM_CHUNK_RETRIES	6
 
 /*
- * v1 timings, all from the reference headers and core:
- *
- *  - CMD_RESPONSE_POLLING_DELAY_MS (core_dev.h:121) is how often the vendor
- *    asks a v1 part for its answer after a command: syna_tcm_v1_write_message()
- *    sleeps that long and re-reads until the part stops answering STATUS_IDLE
- *    or CMD_RESPONSE_TIMEOUT_MS passes.  A v1 part really does answer "not
- *    ready yet" first: this board's part answered STATUS_IDLE to the
- *    application info command and only produced it on later polls.
- *  - RD_RETRY_US_MIN/MAX (core_dev.h:123-124) is the pause before re-reading a
- *    frame whose first byte is not the 0xa5 marker, in syna_tcm_v1_read().
+ * v1 timings, from the reference headers and core.  After a command a v1
+ * part answers STATUS_IDLE until it is ready, so the vendor polls every
+ * CMD_RESPONSE_POLLING_DELAY_MS (20 ms) until CMD_RESPONSE_TIMEOUT_MS
+ * passes; this board's part did that for its application info command.
+ * RD_RETRY_US_MIN/MAX (5-10 ms) is the pause before re-reading a frame
+ * whose first byte is not the 0xa5 marker.
  */
 #define TCM_V1_POLL_DELAY_US		20000
 #define TCM_V1_READ_RETRIES		10
@@ -172,15 +159,10 @@ static int tcm_v2_write_message(struct synaptics_tcm *tcm, u8 command,
 		return -EINVAL;
 
 	/*
-	 * The whole packet is built in tcm->tx_buf and handed to the bus in
-	 * exactly one transfer, like syna_tcm_v2_write() (.text+0x3fdc): its
-	 * csel at +0x402c picks 4 or payload_len + 6 bytes and there is a
-	 * single bus write at +0x4254.  Sending the header on its own first
-	 * would make the part eat the next header as this packet's payload.
-	 *
-	 * The sequence bit is bumped and then used, unless the packet is a
-	 * re-send (vendor: "if (resend) seq_toggle -= 1" at +0x4064, the
-	 * increment at +0x4068, the field at +0x40a4).
+	 * The whole packet is built in tcm->tx_buf and handed to the bus in one
+	 * transfer, like the vendor: sending the header on its own first would
+	 * make the part eat the next header as this packet's payload.  The
+	 * sequence bit is bumped and then used, except on a re-send.
 	 */
 	if (!resend)
 		tcm->seq++;
@@ -286,17 +268,10 @@ static int tcm_v2_read_message(struct synaptics_tcm *tcm, struct tcm_packet *pkt
 
 		for (;;) {
 			/*
-			 * The part hands out the first chunk right after its
-			 * header; only the chunks after it must be released
-			 * with CMD_TCM2_ACK (syna_tcm_v2_execute_cmd_request
-			 * writes the ACK at +0x3094 only when the ioctl
-			 * override, a retry or the chunk counter is set;
-			 * +0x307c..+0x3088).
-			 *
-			 * A chunk that fails its CRC or answers 0xfe is
-			 * retried by writing a bare ACK -- sequence bit
-			 * unchanged -- and re-reading the same chunk, up to
-			 * six times (+0x30cc..+0x3108, bound at +0x30d8).
+			 * The part hands out the first chunk right after its header; only later
+			 * chunks must be released with CMD_TCM2_ACK.  A chunk that fails its CRC
+			 * or answers 0xfe is retried by writing a bare ACK -- sequence bit
+			 * unchanged -- and re-reading the same chunk, up to six times.
 			 */
 			error = tcm_v2_read_chunk(tcm, offset, chunk,
 						  offset != 0 || retries != 0,
@@ -350,16 +325,12 @@ static int tcm_v1_write_message(struct synaptics_tcm *tcm, u8 command,
 }
 
 /*
- * Clock @count bytes out of the part, retrying while the frame does not start
- * with the v1 marker.  The reference re-reads up to ten times, sleeping
- * RD_RETRY_US_MIN..MAX (5-10 ms) in between (syna_tcm_v1_read), because a part
- * that has nothing to hand out pads with 0x5a or 0x00 instead of answering.
- *
- * A marker further into the buffer means the part was still holding a trailing
- * byte of the message before this one -- its end-of-message 0x5a, or padding.
- * The frame is then picked up where it starts and the missing bytes are clocked
- * behind it, instead of throwing the whole buffer away and losing a message
- * that has already begun.
+ * Clock @count bytes out of the part, retrying while the frame does not
+ * start with the v1 marker.  The reference re-reads up to ten times,
+ * sleeping RD_RETRY_US_MIN..MAX, because an idle part pads with 0x5a or
+ * 0x00.  A marker further into the buffer means a trailing byte of the
+ * previous message; the frame is picked up where it starts instead of
+ * losing a message that has already begun.
  */
 static int tcm_v1_read_checked(struct synaptics_tcm *tcm, u8 *buf,
 			       unsigned int count)
@@ -399,21 +370,12 @@ static int tcm_v1_read_checked(struct synaptics_tcm *tcm, u8 *buf,
 }
 
 /*
- * Clock out the payload of a v1 message whose header has already been read and
- * copy it behind that header in tcm->rx_buf.  A payload arrives as one or more
- * continuation chunks, each led by { 0xa5, STATUS_CONTINUED_READ }; the
- * reference walks them the same way (syna_tcm_v1_read_message() hands the
- * remaining length to syna_tcm_v1_continued_read(), which loops until the
- * payload is complete), and the vendor module has a continued-read function of
- * its own for the same reason.  A chunk whose second byte is not 0x03 is a
- * frame that has gone wrong.
- *
- * A v1 frame is 4 + length + 1 bytes: one 0x5a end-of-message byte follows the
- * payload, and the vendor's continued read counts it in ("remember a padding
- * at the end": remaining_length = length + 1, read as xfer_length + 2), which
- * is why only the last chunk asks for it.  The EOM is consumed but not
- * validated -- only its position matters, and a part left in the middle of a
- * frame answers the next read one byte early.
+ * Clock out the payload of a v1 message whose header has already been
+ * read.  A payload arrives as continuation chunks, each led by
+ * { 0xa5, STATUS_CONTINUED_READ }.  A v1 frame is 4 + length + 1 bytes:
+ * one 0x5a end-of-message byte follows the payload and is counted in the
+ * remaining length, so only the last chunk asks for it.  It is consumed
+ * but not validated -- only its position matters.
  */
 static int tcm_v1_read_payload(struct synaptics_tcm *tcm, unsigned int length)
 {
@@ -487,12 +449,9 @@ static int tcm_v1_read_message(struct synaptics_tcm *tcm, struct tcm_packet *pkt
 
 	/*
 	 * A frame is 4 + length + 1 bytes even with no payload: the byte after a
-	 * zero length header is the 0x5a end-of-message terminator (measured:
-	 * the not-implemented answer to a v2 command reads "a5 0e 00 00 5a 5a
-	 * 5a 5a"), and every answer of the command poll is such a frame.  It is
-	 * clocked out here without being validated -- it is a terminator, and
-	 * leaving it behind makes the next read start on it and lose the
-	 * message that comes after.
+	 * zero-length header is the 0x5a terminator (a not-implemented answer to a
+	 * v2 command reads "a5 0e 00 00 5a ...").  It is clocked out without
+	 * being validated; leaving it behind makes the next read start on it.
 	 */
 	return tcm_bus_read(tcm, tcm->chunk_buf, 1);
 }
@@ -518,19 +477,12 @@ static int tcm_read_message(struct synaptics_tcm *tcm, struct tcm_packet *pkt)
 }
 
 /*
- * Write a command packet and return its first answer in @pkt.
- *
- * A corrupted read, or the part's 0xfe "busy, send it again" status, makes the
- * vendor re-send the very same packet -- sequence bit unchanged -- after
- * 500-1000 us, and give up once its counter reaches six, i.e. after five
- * re-sends (syna_tcm_v2_execute_cmd_request: 0xfe detected at +0x2f00, retry
- * counter incremented at +0x32bc, bound "cmp w22, #6" at +0x32d0, sleep at
- * +0x32f4..+0x3300, re-send with the resend flag set at +0x3314..+0x3328; the
- * give-up log is at +0x36a0).
- *
- * v1 has no sequence bit and no CRC, so a wrong marker takes the place of the
- * CRC failure and re-sending the command is what starts the part on a fresh
- * message; the delays are the v1 ones.
+ * Write a command packet and return its first answer.  A corrupted read,
+ * or the part's 0xfe "busy, send it again" status, makes the vendor
+ * re-send the same packet -- sequence bit unchanged -- after 500-1000 us,
+ * giving up after five re-sends.  v1 has no sequence bit or CRC, so a
+ * wrong marker takes the CRC failure's place and re-sending the command
+ * starts the part on a fresh message.
  */
 static int tcm_write_command(struct synaptics_tcm *tcm, u8 command,
 			     const u8 *payload, unsigned int length,
@@ -579,20 +531,11 @@ static int tcm_write_command(struct synaptics_tcm *tcm, u8 command,
 
 /*
  * Write a command and wait for its response.  A pending touch report can
- * arrive before the response, so such packets are handed to the report
- * handler and the read is retried.  With @accept_report set, a report packet
- * is returned to the caller instead (CMD_IDENTIFY answers with one, and a v1
- * part answers it with either STATUS_OK or a REPORT_IDENTIFY).
- *
- * A v1 part answers STATUS_IDLE while the command is still being worked on,
- * so that is a "not ready yet": the vendor keeps polling every
- * CMD_RESPONSE_POLLING_DELAY_MS (20 ms) until CMD_RESPONSE_TIMEOUT_MS passes
- * (syna_tcm_v1_write_message), and this does the same.  This board's part did
- * exactly that for its application info command.
- *
- * Returns 0 with @response filled in, -ENODATA when the part answered
- * STATUS_NO_REPORT_AVAILABLE (or STATUS_IDLE on v2, where it is not a
- * "working on it" answer), -ETIMEDOUT when nothing arrived.
+ * arrive first, so such packets go to the report handler and the read is
+ * retried; with @accept_report a report is returned instead.  STATUS_IDLE
+ * on v1 means "not ready yet" and is polled as above.  Returns 0 with
+ * @response filled in, -ENODATA for STATUS_NO_REPORT_AVAILABLE, and
+ * -ETIMEDOUT when nothing arrived.
  */
 static int tcm_send_command(struct synaptics_tcm *tcm, u8 command,
 			    const u8 *payload, unsigned int length,
@@ -758,14 +701,11 @@ static int tcm_read_report_config(struct synaptics_tcm *tcm)
 
 /*
  * Read @bits bits at @offset from the report.  Fields are little-endian
- * across the bit stream: syna_tcm_get_touch_data() shifts the byte right by
- * the bit offset and packs the extracted bits into the low end of the value,
- * so a field must not be bit reversed.
- *
- * A field that runs past the end of the report reads as zero, which is what
- * the vendor does: a report can be shorter than the configuration expects
- * (fewer bytes than the declared objects need), and dropping the whole frame
- * over that would lose touches that the part did report.
+ * across the bit stream: the vendor shifts the byte right by the bit
+ * offset and packs the extracted bits into the low end, so a field must
+ * not be bit reversed.  A field that runs past the end reads as zero, as
+ * in the vendor: a report can be shorter than the configuration expects,
+ * and dropping the whole frame would lose touches the part did report.
  */
 static int tcm_report_get_bits(const u8 *report, unsigned int report_length,
 			       unsigned int offset, unsigned int bits,
@@ -908,23 +848,13 @@ static int tcm_parse_touch_report(struct synaptics_tcm *tcm,
 				return -EINVAL;
 			bits = config[idx++];
 
-			/* Only the entities this driver actually stores are
-			 * read out of the report.  The reference's default
-			 * branch is literally
-			 *     bits = config_data[idx++];
-			 *     offset += bits;
-			 * i.e. an unrecognised entity only ADVANCES the
-			 * report offset and never extracts a value.
-			 *
-			 * Getting this wrong is what stopped this board's
-			 * touch from working: the 128-byte configuration
-			 * begins with the vendor's custom 0xca block, whose
-			 * declared width is 0x70 = 112 bits, and extracting
-			 * it from a 29-byte touch report read past the end
-			 * and returned -EINVAL.  The report was then never
-			 * consumed, the controller kept ATTN asserted, and
-			 * the threaded IRQ handler spun on a message it
-			 * could not parse.
+			/*
+			 * Only the entities this driver stores are read out of the report; the
+			 * reference's default branch only advances the offset and never extracts
+			 * a value.  Extracting an unknown entity is what once stopped this board's
+			 * touch: the configuration begins with the vendor's custom 0xca block
+			 * (112 bits), and reading it from a 29-byte report ran past the end and
+			 * returned -EINVAL, leaving the IRQ handler spinning on the frame.
 			 */
 			if (obj >= TCM_MAX_OBJECTS) {
 				offset += bits;
@@ -1081,16 +1011,12 @@ static void tcm_handle_report(struct synaptics_tcm *tcm,
 }
 
 /*
- * Fetch one queued event.
- *
- * v2 does not hand a report out on its own: the host asks for it with
- * CMD_TCM2_GET_REPORT (0x0a), which is what the vendor's
- * syna_tcm_v2_read_message() (.text+0x2174) does before reading the packet.
- *
- * A v1 part pushes its messages instead: ATTN is asserted and the host only
- * clocks the message out, with nothing written in between
- * (syna_tcm_get_event_data() -> syna_tcm_v1_read_message()).  Writing anything
- * there would make the part discard the message it is asserting ATTN for.
+ * Fetch one queued event.  v2 does not hand a report out on its own: the
+ * host asks with CMD_TCM2_GET_REPORT (0x0a) before reading the packet.
+ * A v1 part pushes its messages instead: ATTN is asserted and the host
+ * only clocks the message out, with nothing written in between -- writing
+ * anything there would make the part discard the message it is asserting
+ * ATTN for.
  */
 static int tcm_fetch_event(struct synaptics_tcm *tcm, struct tcm_packet *pkt)
 {
@@ -1166,23 +1092,12 @@ irqreturn_t synaptics_tcm_irq(int irq, void *data)
 }
 
 /*
- * Tell which TouchComm generation the part speaks.  The vendor's
- * syna_tcm_detect_device() (.text+0x514c) writes one bare byte -- 0x02, i.e.
- * CMD_IDENTIFY, materialised there as "mov w9, #0x2 / strb w9, [sp, #4]", then
- * reads four bytes back without any framing and decides from those.  A v1
- * message is recognised by its 0xa5 marker (syna_tcm_v1_detect, .text+0x104c:
- * "ldrb w8, [x1] / cmp w8, #0xa5"), a v2 one by a header whose CRC-6 passes;
- * the vendor tries v2 first, this does v1 first, which is the stronger test
- * (1/256 against 1/64, and no v1 message measured here has a zero CRC-6).
- *
- * Measured on this board: the bare 0x02 write is answered with "a5 01 1c 00",
- * the v1 identify response, and a 4-byte v2 frame never gets a valid answer.
- *
- * For a v1 part @pkt describes the answer: its header has been consumed, and
- * when the part announced itself with an IDENTIFY report -- which is what a
- * part that has just come up does -- its payload has been read as well, the
- * way syna_tcm_v1_detect() continues that message instead of sending a command
- * while the part still holds its payload back.
+ * Tell which TouchComm generation the part speaks.  The vendor writes one
+ * bare byte (CMD_IDENTIFY, 0x02) and reads four bytes back without
+ * framing: a v1 message is recognised by its 0xa5 marker, a v2 one by a
+ * header whose CRC-6 passes.  Trying v1 first is the stronger test
+ * (1/256 against 1/64).  For a v1 part @pkt describes the answer, whose
+ * header and IDENTIFY payload have already been consumed.
  */
 static int tcm_detect_protocol(struct synaptics_tcm *tcm,
 			       struct tcm_packet *pkt)
@@ -1291,14 +1206,11 @@ static int tcm_v2_identify(struct synaptics_tcm *tcm, struct tcm_packet *pkt)
 }
 
 /*
- * v1 identify.  The part answers CMD_IDENTIFY with STATUS_OK whose payload is
- * the identify info, or -- right after it has come up -- with a
- * REPORT_IDENTIFY (0x10) carrying the same payload; both were measured on this
- * board.  The reference accepts either (syna_tcm_v1_detect() reads the startup
- * packet when the header code is REPORT_IDENTIFY, and otherwise sends
- * CMD_IDENTIFY), and no reset is sent: CMD_RESET silences this part for about
- * a second, which is what made earlier bring-up attempts look like a dead
- * chip.
+ * v1 identify.  The part answers CMD_IDENTIFY with STATUS_OK whose payload
+ * is the identify info, or -- right after coming up -- with a
+ * REPORT_IDENTIFY (0x10) carrying the same payload; the reference accepts
+ * either and no reset is sent: CMD_RESET silences this part for about a
+ * second.
  */
 static int tcm_v1_identify(struct synaptics_tcm *tcm,
 			   const struct tcm_packet *detected,
@@ -1516,17 +1428,12 @@ int synaptics_tcm_probe(struct synaptics_tcm *tcm, const char *firmware_name)
 	}
 
 	/*
-	 * The part is not always up 300 ms after its reset.  The one time this
-	 * board's controller was seen announcing itself -- its attention line
-	 * driven low -- it was minutes into the boot, long after the identify
-	 * at probe time had given up; a reset-only cycle then left it silent
-	 * again.  Retry for a few seconds before declaring it absent, so a part
-	 * that is merely slow is not mistaken for one that is missing.  The
-	 * protocol detection runs in the same loop: a part that is not up yet
-	 * answers neither the v1 marker test nor the v2 CRC-6 test, and fails
-	 * that test in microseconds, so the retries stay cheap.  A part that
-	 * does answer the handshake but then stalls is bounded by
-	 * TCM_IDENTIFY_PHASE_MS instead of one full response timeout per try.
+	 * The part is not always up 300 ms after its reset -- this board's
+	 * controller was seen announcing itself minutes into the boot, after
+	 * the identify had given up.  Retry for a few seconds before declaring
+	 * it absent; protocol detection runs in the same loop and fails an
+	 * absent part in microseconds, so the retries stay cheap, while a part
+	 * that answers and then stalls is bounded by TCM_IDENTIFY_PHASE_MS.
 	 */
 	deadline = jiffies + msecs_to_jiffies(TCM_IDENTIFY_PHASE_MS);
 	for (attempt = 0; attempt < TCM_IDENTIFY_ATTEMPTS; attempt++) {
@@ -1598,14 +1505,12 @@ int synaptics_tcm_probe(struct synaptics_tcm *tcm, const char *firmware_name)
 	}
 
 	/*
-	 * The event path; this is the only request for the interrupt, and it
-	 * is the core that owns it because only the core knows when the report
-	 * has been turned on.  The vendor's syna_dev_connect() (.text+0x17858)
-	 * requests it as a threaded handler with the device tree's trigger
-	 * flags plus IRQF_ONESHOT (.text+0x17b28), and only enables it after
-	 * the touch report is on -- a v1 part asserts ATTN as soon as its
-	 * report is enabled, and the handler is not ready for that before the
-	 * input device exists.
+	 * The event path; this is the only request for the interrupt, and the
+	 * core owns it because only the core knows when the report has been
+	 * turned on.  The vendor requests it as a threaded handler with the DT's
+	 * trigger flags plus IRQF_ONESHOT, and enables it only after the touch
+	 * report is on -- a v1 part asserts ATTN as soon as its report is
+	 * enabled, before the input device exists.
 	 */
 	if (tcm->irq > 0) {
 		error = devm_request_threaded_irq(tcm->dev, tcm->irq, NULL,

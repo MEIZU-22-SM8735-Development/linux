@@ -1,19 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Synaptics TouchComm (TCM) touchscreen driver, SPI bus glue.
- *
- * This part is bus agnostic: synaptics_tcm_spi.c provides the SPI read/write
- * pair plus the power and reset wiring, while the core owns the protocol, the
- * interrupt handler and the moment the interrupt is enabled.
- *
- * The Meizu 22 (SM8735) wires the part to QUPV3 wrapper 1 serial engine 4,
- * which the bootloader already leaves programmed as SPI, chip select 0 at
- * 15 MHz.  The interrupt is TLMM GPIO 176 (level low, the vendor node's
- * "interrupts = <176 0x2008>" is IRQF_ONESHOT | IRQ_TYPE_LEVEL_LOW) and the
- * reset line is TLMM GPIO 189, asserted low.
- *
- * References to "vendor" are to vendor_dlkm/lib/modules/synaptics_tcm2_ts.ko;
- * its .text is an ET_REL section, so file offset = sh_offset + st_value.
+ * The core owns the protocol, the interrupt handler and the moment the
+ * interrupt is enabled; this file provides the SPI read/write pair plus
+ * power and reset wiring.  The part is on QUPV3 wrapper 1 SE4, which the
+ * bootloader leaves programmed as SPI (chip select 0, 15 MHz); interrupt
+ * TLMM GPIO 176 level low, reset GPIO 189 asserted low.
  */
 
 #include <linux/delay.h>
@@ -196,15 +188,12 @@ static int synaptics_tcm_spi_probe(struct spi_device *spi)
 				     "cannot get reset GPIO\n");
 
 	/*
-	 * Cold boot the part, the way the vendor's syna_spi_power_on/off pair
-	 * does it: rails off, then avdd, 5 ms, vdd, then msleep(power_delay_ms)
-	 * -- which the live device tree sets to 50 -- and only then the reset
-	 * pulse.  A reset pulse on its own is not the same thing, and the
-	 * difference is measurable on this board: the one time the controller
-	 * was seen announcing itself (its attention line driven low) was after
-	 * its first power-up, and never again after a reset-only cycle.  The
-	 * first power_on() is what makes the following power_off() a balanced
-	 * call rather than an unbalanced disable.
+	 * Cold boot the part the way the vendor's power_on/off pair does: rails
+	 * off, then avdd, 5 ms, vdd, msleep(power_delay_ms) and only then the
+	 * reset pulse.  A reset pulse alone is not the same thing: the one time
+	 * the controller was seen announcing itself was after its first power-up,
+	 * never after a reset-only cycle.  The first power_on() also makes the
+	 * following power_off() a balanced call.
 	 */
 	error = synaptics_tcm_spi_power_on(priv);
 	if (error) {

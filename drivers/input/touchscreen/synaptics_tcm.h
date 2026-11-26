@@ -1,30 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Synaptics TouchComm (TCM) touchscreen protocol definitions.
- *
- * Both protocol generations are implemented.  The part on this board (an
- * S3910) speaks TouchComm v1, which was measured byte for byte with a raw SPI
- * probe; the v2 framing was recovered from the vendor module
- * synaptics_tcm2_ts.ko (vendor-ref/meizu-stock/vendor_dlkm/lib/modules/) and
- * is kept for v2 parts.  The runtime discriminator is in the core driver.
- *
- * TouchComm v2:
- *   - header: 4 bytes { code, length_le16, seq << 6 | crc6 }
- *     (syna_tcm_v2_write, inlined in the vendor module at .text+0x3fdc)
- *   - a payload carrying packet appends a big-endian CRC-16
- *   - payload chunks are read one after another, each chunk preceded by a
- *     CMD_TCM2_ACK (0x07) write from the host
- *   - reads clock data out with 0xff dummy bytes in full duplex
- *     (syna_spi_read at .text+0x1342c)
- *
- * TouchComm v1 (reference implementation:
- * vendor-ref/oneplus-dt/.../s3910/tcm/synaptics_touchcom_core_v1.c):
- *   - host frame: 3 bytes { command, length_le16 } plus payload, no CRC
- *     (syna_tcm_v1_write)
- *   - device message: { 0xa5, code, length_le16 } plus payload, then 0x5a
- *     padding; the length field says where the payload ends
- *   - the header is clocked out first, the payload follows as a chunk led by
- *     { 0xa5, STATUS_CONTINUED_READ }
+ * Synaptics TouchComm (TCM) protocol definitions.
+ * v2: header { code, length_le16, seq << 6 | crc6 }, a big-endian CRC-16
+ * on packets with payload, and one CMD_TCM2_ACK (0x07) per payload chunk.
+ * v1: host frame { command, length_le16 }, device message { 0xa5, code,
+ * length_le16 } plus payload and 0x5a padding, the payload clocked as a
+ * chunk led by { 0xa5, STATUS_CONTINUED_READ }.  The core detects which.
  */
 
 #ifndef _SYNAPTICS_TCM_H
@@ -42,14 +23,11 @@
 #define TCM_CRC16_SIZE			2
 
 /*
- * TouchComm v1 framing.  The host header size is the reference's
- * syna_tcm_v1_write() (three bytes), the marker, padding and continuation
- * prefix come from its syna_tcm_v1_read_message()/syna_tcm_v1_continued_read()
- * (TCM_V1_MESSAGE_MARKER, TCM_V1_MESSAGE_PADDING, and a chunk header of
- * { marker, STATUS_CONTINUED_READ } whose data starts at buf[2]).  The frame
- * layout was confirmed on this board: writing "02 00 00" makes the part answer
- * "a5 01 1c 00 <28-byte identify payload>", and reading only the header and
- * then reading again returns a "a5 03 ..." continuation.
+ * TouchComm v1 framing.  The host header is three bytes; the marker,
+ * padding and continuation prefix come from the reference reader.  The
+ * layout was confirmed on this board: writing "02 00 00" makes the part
+ * answer "a5 01 1c 00 <28-byte identify payload>", and reading only the
+ * header and then again returns "a5 03 ...".
  */
 #define TCM_V1_HOST_HEADER_SIZE		3
 #define TCM_V1_HEADER_SIZE		4
@@ -58,13 +36,11 @@
 #define TCM_V1_MESSAGE_PADDING		0x5a
 
 /*
- * Payload bytes fetched per v1 continuation chunk.  The reference sizes its
- * chunks from the part's max read size (syna_tcm_v1_continued_read: chunk_space
- * = max_rd_size - 2), but a v1 part never reports one, so it always asks for
- * the whole remaining payload in a single read.  A bounded chunk instead keeps
- * a long answer -- the report configuration is 128 bytes -- from depending on
- * the part handing out a whole frame in one transfer, and every continuation is
- * framed the same way, so this costs one extra transfer at most.
+ * Payload bytes fetched per v1 continuation chunk.  The reference sizes
+ * chunks from the part's max read size, but a v1 part never reports one,
+ * so it asks for the whole remaining payload in a single read.  A bounded
+ * chunk keeps a long answer (the report configuration is 128 bytes) from
+ * depending on the part handing out a whole frame in one transfer.
  */
 #define TCM_V1_CHUNK_PAYLOAD		64
 
