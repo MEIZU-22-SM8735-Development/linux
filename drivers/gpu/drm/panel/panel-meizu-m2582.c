@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Meizu M2582 VTDR6130A command-mode panel. Commands extracted from OEM DT. */
 #include <linux/backlight.h>
-#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/meizu-m2582.h>
-#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/regulator/consumer.h>
-#include <linux/seq_file.h>
-#include <linux/sprintf.h>
 #include <linux/string.h>
-#include <linux/workqueue.h>
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_crtc.h>
@@ -19,14 +14,6 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 #include <video/mipi_display.h>
-
-/*
- * m2582.features= is an allowlist for the DT-gated subsystems, so a panel-only
- * experiment must not travel through it (doing that turns touch off).  This is
- * a plain module parameter instead: panel_meizu_m2582.pwrcycle=1.
- */
-static bool pwrcycle = true;
-module_param(pwrcycle, bool, 0400);
 
 struct m2582_cmd {
 	u8 type, delay_ms, len;
@@ -38,8 +25,6 @@ struct m2582_cmd {
 	 * always treated as a burst end.
 	 */
 	u8 end;
-	/* set on the three writes that only the factory bootloader sends */
-	u8 abl_tail;
 	u8 data[95];
 };
 
@@ -48,48 +33,29 @@ struct m2582_cmd {
 #define M2582_WAKE_SETTLE_MS	300
 
 /*
- * First-line budget of the factory's model for this panel, and it depends on
- * the advertised DSC version.
- *
- * The panel this board actually selects is the Visionox vtdr6130a node (the
- * factory bootargs name it), and that node carries
- * qcom,mdss-dsc-version = <0x12> with a 0x70 payload whose first byte is
- * 0x12 -- DSC 1.2.  2026-10-28 concluded 1.1 from a different node in the
- * dtbo (a CSOT NT37801 with the same 1200x2670 / 600x30 geometry but no
- * version property); docs/notes/display-dscver-offline-1104.md retracted
- * that.  So the two arms are:
- *
- *   1.1 (the retracted reading): flbo 12, PPS byte 0x11
- *   1.2 (what the factory node says): flbo 13, PPS byte 0x12
- *
- * 13 for a 30-row slice is mainline's own 1.2 derivation
- * (drm_dsc_populate_dsc_params) and matches the factory node's payload.
- * m2582_verify_pps() below uses this to notice a model that drifted, so it
- * has to follow the same switch dsi_host.c uses for dsc_version_minor.
- *
- * 1.2 is the default, because that is what the factory runs (encoder
- * DSC_MAIN_CONF[31:28] and the node's 0x70 payload both say 1.2).  The 1.1
- * arm is the deviation from the broken-supply era, kept behind an explicit
- * opt-out for a controlled A/B only.
+ * First-line budget of the factory's model for this panel.  DSC 1.2 with a
+ * 30-row slice gives 13: that is mainline's own derivation in
+ * drm_dsc_populate_dsc_params() and it matches the 0x70 payload of the panel
+ * node the factory selects (Visionox vtdr6130a, qcom,mdss-dsc-version =
+ * <0x12>).  m2582_verify_pps() uses it to notice a model that drifted, so it
+ * has to follow dsi_host.c's dsc_version_minor.
  */
 static u32 m2582_dsc_flbo(void)
 {
-	return m2582_feature_opt_in("dsc11") ? 12 : 13;
+	return 13;
 }
 
 /*
- * Power-on sequence, followed by m2582_wake_cmds. The first 102 packets are
- * qcom,mdss-dsi-on-command of the
- * factory panel node, entry for entry; the last three before Sleep Out are the
- * bootloader's own tail (its <DSIInitSequence> packets 102-104, see
- * artifacts/meizu22/analysis/abl-dsi-init.md), which this driver re-sends
- * because prepare() runs the whole sequence from reset instead of inheriting a
- * panel the bootloader already brought up.  The factory kernel sends 104
- * packets, not 107.  It ends with Sleep Out (0x11, 121 ms) and Display On
- * (0x29).
+ * Power-on sequence, followed by m2582_wake_cmds: the factory panel node's
+ * qcom,mdss-dsi-on-command entry for entry, 104 packets, ending with Sleep Out
+ * (0x11, 121 ms) and Display On (0x29).  The three DisplayDxe-only writes the
+ * factory kernel does not send are deliberately left out: one of them pokes an
+ * undocumented page-0xAA10 register and they make no observable difference.
  */
-/* not const: m2582_patch_pps_version() rewrites the 0x70 payload's
- * version byte once, at the first prepare(). */
+/*
+ * Not const: m2582_patch_pps_version() rewrites the 0x70 payload's version
+ * byte once, at the first prepare().
+ */
 static struct m2582_cmd m2582_on_cmds[] = {
 	{ .type = 0x39, .delay_ms = 21, .len = 3,
 	  .data = { 0xf0, 0xaa, 0x10 } },
@@ -141,8 +107,7 @@ static struct m2582_cmd m2582_on_cmds[] = {
 	 * factory packet says 0x12, which matches qcom,mdss-dsc-version = <0x12>
 	 * in that node.  The rest of the payload is the placeholder model the
 	 * panel tool generated (first-line budget 1, nfl 71); the real model goes
-	 * out later in the 0x0a PPS.  0x11 is only put here by the dsc11 opt-out,
-	 * in m2582_patch_pps_version().
+	 * out later in the 0x0a PPS.
 	 */
 	{ .type = 0x39, .delay_ms = 0, .len = 95,
 	  .data = { 0x70, 0x12, 0x00, 0x00, 0xab, 0x30, 0x80, 0x0a,
@@ -315,25 +280,6 @@ static struct m2582_cmd m2582_on_cmds[] = {
 	  .data = { 0xf0, 0xaa, 0x12 } },
 	{ .type = 0x39, .delay_ms = 0, .len = 4, .end = 1,
 	  .data = { 0xd1, 0x06, 0x00, 0x00 } },
-	/*
-	 * The three cold-wake writes.  They are NOT the "entire difference" from
-	 * the factory: the factory kernel's on-command list is a re-init that runs
-	 * after DisplayDxe has already brought the panel up, while this driver is
-	 * the cold initialiser.  DisplayDxe's own panel file
-	 * (Panel_meizu_m2582_vtdr6130a_fhd_plus_dsc_cmd.xml, 107 commands) ends
-	 * with exactly these three and then sleep-out/display-on, so they belong
-	 * in the cold sequence and are sent by default.
-	 *
-	 * f0 aa 10 selects vendor page 0xAA10, 65 04 selects index 4, cf 4b writes
-	 * 0x4B there -- an undocumented register, on a page the kernel's list only
-	 * touches at index 1 (cf 09). Enable only with m2582.features=abltail.
-	 */
-	{ .type = 0x39, .delay_ms = 0, .len = 3, .abl_tail = 1,
-	  .data = { 0xf0, 0xaa, 0x10 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2, .abl_tail = 1,
-	  .data = { 0x65, 0x04 } },
-	{ .type = 0x39, .delay_ms = 20, .len = 2, .end = 1, .abl_tail = 1,
-	  .data = { 0xcf, 0x4b } },
 };
 
 static const struct m2582_cmd m2582_wake_cmds[] = {
@@ -656,61 +602,9 @@ struct m2582_rate {
 };
 
 /*
- * adfr-90HZ-10HZ-mode-command, transcribed from the factory's running device
- * tree: the sixth of its six mode sets.  It is byte for byte the 90/18 set
- * above (same md5), so the controller cannot ask for it as a distinct step and
- * it is deliberately not in m2582_rates[]: requesting "10 Hz" in the 90 family
- * would send 18 Hz bytes while the driver reported 10.  Kept as the
- * vendor's own table until a measurement tells the two apart.
- */
-static const struct m2582_cmd m2582_mf_90_10_cmds[] __maybe_unused = {
-	{ .type = 0x39, .delay_ms = 0, .len = 3,
-	  .data = { 0xf0, 0xaa, 0x1b } },
-	{ .type = 0x39, .delay_ms = 0, .len = 3,
-	  .data = { 0xd3, 0x00, 0x59 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x09 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0xd3, 0x10 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 3,
-	  .data = { 0xd4, 0x00, 0x04 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x09 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0xd4, 0x10 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 9,
-	  .data = { 0xd6, 0x1f, 0xff, 0x1f, 0xff, 0x1f, 0xff, 0x1f, 0xff } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x10 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd6, 0x59, 0x59, 0x59, 0x59 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x14 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd6, 0x04, 0x04, 0x04, 0x04 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x18 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd6, 0x00, 0x55, 0xaa, 0xff } },
-	{ .type = 0x39, .delay_ms = 0, .len = 9,
-	  .data = { 0xd8, 0x1f, 0xff, 0x1f, 0xff, 0x1f, 0xff, 0x1f, 0xff } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x10 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd8, 0x59, 0x59, 0x59, 0x59 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x14 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd8, 0x04, 0x04, 0x04, 0x04 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 2,
-	  .data = { 0x65, 0x18 } },
-	{ .type = 0x39, .delay_ms = 0, .len = 5,
-	  .data = { 0xd8, 0x00, 0x55, 0xaa, 0xff } },
-};
-
-/*
- * The vendor's six mode sets, indexed by family and floor, minus the 90/10
- * entry that is byte-identical to 90/18 (see above): five distinct requests.
+ * The vendor's six mode sets, indexed by family and floor.  Five distinct
+ * requests: its 90/10 set is byte-identical to 90/18, so the controller cannot
+ * ask for it as a separate step.
  */
 static const struct m2582_rate m2582_rates[] = {
 	{ "120-30", 120, 30, m2582_mf_120_30_cmds, ARRAY_SIZE(m2582_mf_120_30_cmds) },
@@ -767,46 +661,19 @@ struct m2582_panel {
 	bool powered;
 	/* The bootloader's rails were already up once; only the first init cares. */
 	bool pwrcycle_done;
-	/* <debugfs>/m2582-panel/dcs, raw access to the DDIC's own command set. */
-	struct dentry *debugfs;
 
 	/*
-	 * Adaptive refresh (m2582.features=ltpo).  The DDIC drops from its
-	 * timing family's ceiling to a floor when the image stops changing, and
-	 * the host only chooses that floor: the vendor picks it from the
-	 * backlight level, not from activity (its 1 Hz/AOD state is armed only
-	 * on the encoder-off path, never while the screen is on).
-	 *
-	 * The floor table is the vendor's, from
-	 * csot_vtdr6130a_adfr_update_panel_register: 120 Hz family 30 Hz below
-	 * backlight 180, 20 Hz below 700, 10 Hz above; 90 Hz family 30/18/10
-	 * with thresholds 350 and 870.
+	 * Adaptive refresh (m2582.features=ltpo): the DDIC drops from its timing
+	 * family's ceiling to a floor when the image stops changing, and the host
+	 * only chooses that floor.  The vendor picks it from the backlight level,
+	 * not from activity; the floor table is the vendor's
+	 * (csot_vtdr6130a_adfr_update_panel_register): 120 Hz family 30 Hz below
+	 * backlight 180, 20 Hz below 700, 10 Hz above; 90 Hz family 30/18/10 with
+	 * thresholds 350 and 870.
 	 */
 	bool ltpo_enabled;
 	/* ADFR was last programmed on; cleared whenever it is turned off. */
 	bool adfr_on;
-	/* An A/B arm deliberately changed the model: skip the verify warning. */
-	bool dsc_override;
-	/*
-	 * First-line budget to pin after the DSI host has derived the model:
-	 * dsi_populate_dsc_params() re-derives it on every dsi_host_enable(),
-	 * and m2582_prepare() re-applies the pin before the PPS is packed.
-	 */
-	unsigned int dsc_flbo_pin;
-	/*
-	 * Pin first_line_bpg_offset WITHOUT recomputing the rest of the model,
-	 * i.e. the inconsistent model the old flbo override produced
-	 * (m2582.features=flbo15 only).
-	 */
-	unsigned int dsc_flbo_raw;
-
-	/* Runtime panel health, the factory's ESD check (m2582.features=panelmon). */
-	struct delayed_work mon_work;
-	bool mon_enabled;
-	/* Consecutive unhealthy samples; 0 means the last sample was fine. */
-	unsigned int mon_bad;
-	/* The first healthy sample of this prepare() is logged as a baseline. */
-	bool mon_announced;
 };
 
 static const struct regulator_bulk_data m2582_supplies[] = {
@@ -816,22 +683,18 @@ static const struct regulator_bulk_data m2582_supplies[] = {
 };
 
 /*
- * The panel decodes what the PPS sent in prepare() describes and nothing
- * re-sends that PPS later, while the encoder's copy is reprogrammed on every
- * mode set.  These are the validated defaults for this panel: DSC 1.2,
- * 10 bpc in, 8 bpp on the wire, two 600 x 30 slices of 600 bytes each,
- * first-line budget 13 (DSC 1.2; 12 is the 1.1 opt-out arm).  A mismatch does
- * not fail the modeset, which is why it has
- * to be reported: it is exactly the state that shows up as garbage on screen.
+ * The panel decodes the PPS that prepare() sent and nothing re-sends it later,
+ * while the encoder's copy is reprogrammed on every mode set.  These are the
+ * validated defaults: DSC 1.2, 10 bpc in, 8 bpp on the wire, two 600 x 30
+ * slices of 600 bytes, first-line budget 13.  A mismatch does not fail the
+ * modeset, which is why it has to be reported -- it shows up as garbage.
  */
 static void m2582_verify_pps(struct m2582_panel *ctx)
 {
 	struct drm_dsc_config *dsc = &ctx->dsc;
 
-	if (ctx->dsc_override)
-		return;
 	if (dsc->dsc_version_major == 1 &&
-	    dsc->dsc_version_minor == (m2582_feature_opt_in("dsc11") ? 1 : 2) &&
+	    dsc->dsc_version_minor == 2 &&
 	    dsc->bits_per_component == 10 &&
 	    dsc->bits_per_pixel == (8 << 4) &&
 	    dsc->line_buf_depth == 11 &&
@@ -850,80 +713,19 @@ static void m2582_verify_pps(struct m2582_panel *ctx)
 }
 
 /*
- * Re-apply a pinned first-line budget and let the standard derivation rebuild
- * the rest of the rate-control model from it.  Called from prepare(), i.e.
- * after dsi_timing_setup()->dsi_populate_dsc_params() has run for this modeset
- * and before any PPS is transmitted.
- */
-static void m2582_dsc_apply_pin(struct m2582_panel *ctx)
-{
-	struct drm_dsc_config *dsc = &ctx->dsc;
-	u32 bpp, ubpg;
-
-	/*
-	 * m2582.features=lbuf9: shrink the decoder's line buffer one step
-	 * (11 -> 9) with everything else at the validated 10 bpc 8 bpp model.
-	 * The 8 bpc arm changed both this and bpc, and the "missing sub-row at
-	 * the bottom of alternate 64-column strips" disappeared there; this arm
-	 * separates the two, and unlike bpc8 it should still show correct colour.
-	 * The rate-control model is recomputed from the new buffer size, because
-	 * the PPS carries it.
-	 */
-	/*
-	 * m2582.features=cvt0: stop the encoder from converting RGB to YUV before
-	 * DSC and tell the decoder the same.  convert_rgb is the field that says
-	 * how a source pixel is split into components, which is the same layer as
-	 * bpc; bpc 8 moved the per-64-column sub-row gap but also broke colour
-	 * (DSC and DDIC disagreed), so this arm changes the component model
-	 * instead, where both ends can stay consistent.
-	 */
-
-
-
-	/*
-	 * m2582.features=dtsnap pins the whole rate-control model to the values
-	 * in the vendor device tree's 0x70 PPS snapshot, which are self-consistent
-	 * but differ from what the driver derives: flbo 1 / nfl 71 / dec_delay
-	 * 281 / scale_inc 1488 instead of 13 / 919 / 581 / 746.  The panel is
-	 * handed that snapshot by the on-command list on every prepare(), so if
-	 * the DDIC latches it and ignores the PPS we send afterwards, the decoder
-	 * runs on this model while the encoder runs on the derived one -- a
-	 * mismatch that would corrupt exactly one slice per affected row and
-	 * leave flat content untouched.
-	 */
-
-	if (ctx->dsc_flbo_raw) {
-		dsc->first_line_bpg_offset = ctx->dsc_flbo_raw;
-		return;
-	}
-	if (!ctx->dsc_flbo_pin)
-		return;
-
-	bpp = dsc->bits_per_pixel >> 4;
-	ubpg = (3 * bpp + 2) * 3;
-	dsc->first_line_bpg_offset = min(ctx->dsc_flbo_pin, ubpg - 3 * bpp);
-	if (drm_dsc_compute_rc_parameters(dsc))
-		dev_warn(ctx->dev, "pinned flbo %u left the model inconsistent\n",
-			 dsc->first_line_bpg_offset);
-}
-
-/*
  * Byte 1 of the 0x70 command's payload is the DSC version the DDIC is told to
- * expect, and it has to agree with what the encoder advertises
- * (dsi_host.c:dsc_version_minor) or the panel rejects the PPS outright.
- * The factory node for this panel (vtdr6130a) carries 0x12; the 0x11 in the
- * table below came from the 2026-10-28 reading of a different dtbo node that
- * docs/notes/display-dscver-offline-1104.md retracted.  Patched once per boot
- * rather than duplicated as a second table.
+ * expect; it has to agree with what the encoder advertises
+ * (dsi_host.c:dsc_version_minor) or the panel rejects the PPS outright.  The
+ * table below is vendor data and carries the 1.1 byte, so patch it once per
+ * boot instead of duplicating the whole table.
  */
 static void m2582_patch_pps_version(void)
 {
 	unsigned int i;
-	u8 v = m2582_feature_opt_in("dsc11") ? 0x11 : 0x12;
 
 	for (i = 0; i < ARRAY_SIZE(m2582_on_cmds); i++)
 		if (m2582_on_cmds[i].len >= 2 && m2582_on_cmds[i].data[0] == 0x70)
-			m2582_on_cmds[i].data[1] = v;
+			m2582_on_cmds[i].data[1] = 0x12;
 }
 
 static void m2582_pack_pps(struct drm_dsc_picture_parameter_set *pps,
@@ -954,13 +756,6 @@ static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, siz
 
 	for (i = 0; i < count; i++) {
 		const struct m2582_cmd *cmd = &cmds[i];
-
-		/*
-		 * These three writes belong to DisplayDxe, not the running factory
-		 * kernel's 104-packet ON set. Keep them only as an explicit fallback.
-		 */
-		if (cmd->abl_tail && !m2582_feature_opt_in("abltail"))
-			continue;
 		/*
 		 * One DSI transfer per command in LP mode (the factory marks every set
 		 * dsi_lp_mode): the framing a cold panel is known to accept.
@@ -977,23 +772,12 @@ static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, siz
 
 		/*
 		 * The factory sends the power-on set as 25 bursts, marking every
-		 * packet but the last of a burst MIPI_DSI_MSG_BATCH_COMMAND; the
-		 * transport then accumulates the group and kicks off once.  Only
-		 * enabled together with the factory command path, because the FIFO
-		 * path has a 1 KB limit and grouping there is untested.
+		 * packet but the last of a burst: the transport accumulates the
+		 * group and kicks off once.  The last element of a set is never
+		 * batched, which also keeps a table with a missing .end mark from
+		 * leaving a half-open burst behind (that failure is silent).
 		 */
-		/*
-		 * MIPI_DSI_MSG_BATCH_COMMAND means "this group continues": every
-		 * packet except the one that ends the burst carries it.  The last
-		 * element of a set is therefore never batched, which also keeps a
-		 * table with a missing .end mark from leaving a half-open burst
-		 * behind (that failure is silent: the packets accumulate and the
-		 * next transfer prepends them).
-		 */
-		if (!cmd->end && i != count - 1 &&
-		    !m2582_feature_opt_in("cmdsingle"))
-			/* msm's private flag (dsi_host.c: BIT(6)): the group
-			 * continues, accumulate it and kick off once. */
+		if (!cmd->end && i != count - 1)
 			msg.flags |= BIT(6);
 
 		if (!dsi->host->ops->transfer)
@@ -1034,11 +818,9 @@ static int m2582_send(struct m2582_panel *ctx, const struct m2582_cmd *cmds, siz
 }
 
 /*
- * The factory sends the DSC picture parameter set a second time, as a MIPI
- * "Picture Parameter Set" packet (data type 0x0a) whose payload is the
- * 128-byte PPS itself; dsi_display_enable() sends it right after
- * dsi_panel_enable(), i.e. after the whole power-on set.  This is the factory's
- * own enable sequence and the default; m2582.features=nopps0a drops it and
+ * The factory sends the 128-byte DSC picture parameter set a second time as a
+ * MIPI "Picture Parameter Set" packet (data type 0x0a), right after the whole
+ * power-on set; that is part of its own enable sequence.
  */
 static int m2582_send_pps_packet(struct m2582_panel *ctx)
 {
@@ -1053,20 +835,15 @@ static int m2582_send_pps_packet(struct m2582_panel *ctx)
 	};
 
 	/*
-	 * High-speed mode, because that is what the factory uses for this packet
-	 * only: dsi_dce_prepare_pps_header() hardcodes
-	 * 0x0A 0x01 0x00 0x00 <delay> 0x00 0x80 and
-	 * dsi_panel_create_cmd_packets() only does `msg.flags |= data[3]`.  Byte 3
-	 * is a literal 0, so MIPI_DSI_MSG_USE_LPM is not set here, while the same
-	 * panel's init command sets are low power (the DT -state properties say
-	 * dsi_lp_mode, and m2582_send() matches).  A DDIC fed the model only in LP
-	 * keeps decoding with the 0x70 snapshot while the encoder runs the
-	 * generated one -- a per-slice mismatch that starts on the first line.
+	 * High speed, because that is what the factory uses for this one packet:
+	 * its PPS header carries a literal 0 in byte 3, so no
+	 * MIPI_DSI_MSG_USE_LPM, unlike the init sets (dsi_lp_mode, see
+	 * m2582_send()).  A DDIC fed the model only in LP keeps decoding with the
+	 * 0x70 snapshot while the encoder runs the generated one.
 	 */
 
 	if (!ctx->dsi->host->ops->transfer)
 		return -EOPNOTSUPP;
-
 
 	m2582_pack_pps(&pps, &ctx->dsc);
 	/* warns if the model being sent is not the factory's 600x30 8bpp one */
@@ -1174,15 +951,11 @@ static int m2582_adfr_on(struct m2582_panel *ctx, unsigned int family)
 /*
  * Move the panel to a frame-rate family and set its floor: the target timing
  * node's timing-switch-command (ADFR off, then the new timing), its
- * adfr-on-command, then the family's mode set.
- *
- * The old tail sent d0 00 after the mode set.  That is the adfr-off command,
- * not a page exit, so it turned ADFR back off immediately and the floor never
- * took effect: the panel's own TE pin stayed at its ceiling and the DPU's
- * vblank count could not tell the difference.
- * The tail is kept only when adaptive refresh is not requested, because a
- * panel dropping to 20 Hz while the host still waits for a 120 Hz TE would add
- * latency to every frame.
+ * adfr-on-command, then the family's mode set.  A trailing d0 00 must not be
+ * sent after the mode set -- that is the adfr-off command, not a page exit, and
+ * it would undo the floor.  The tail is therefore sent only when adaptive
+ * refresh is not requested, since a panel at 20 Hz while the host waits for a
+ * 120 Hz TE adds latency to every frame.
  */
 static int m2582_set_rate(struct m2582_panel *ctx, unsigned int family,
 			  unsigned int min_hz)
@@ -1433,8 +1206,10 @@ static int m2582_backlight_update(struct backlight_device *bl)
  * TE, so only the mode name matters -- prepare() reads it for the rate.
  */
 static const struct drm_display_mode m2582_mode_90 = {
-	/* nominal refresh, like m2582_mode below: 90 * 1244 * 3648 is the same
-	 * pixel product as 120 * 1244 * 2736, so one clock value covers both. */
+	/*
+	 * Nominal refresh, like m2582_mode below: 90 * 1244 * 3648 is the same
+	 * pixel product as 120 * 1244 * 2736, so one clock value covers both.
+	 */
 	.clock = 408430,
 	.hdisplay = 1200,
 	.hsync_start = 1220,
@@ -1450,23 +1225,12 @@ static const struct drm_display_mode m2582_mode_90 = {
 
 static const struct drm_display_mode m2582_mode = {
 	/*
-	 * .clock is the panel's nominal refresh rate, not the DSI link clock.
-	 *
-	 * drm_mode_vrefresh() divides .clock by htotal*vtotal, and that is the
-	 * only number userspace sees as "the refresh rate".  msm_dsi used to
-	 * take the link rate from the same field, which is why both of this
-	 * panel's modes reported ~184 Hz / ~138 Hz for years: the field had to
-	 * carry the synthetic 627.126 MHz that produced the right DSI byte clock
-	 * (137.625 MHz), and 627.126 MHz over 1244x2736 is 184.26 Hz, not 120.
-	 *
-	 * The factory declares the two things separately --
-	 * qcom,mdss-dsi-panel-clockrate = 0x419fed40 for the PHY and
-	 * qcom,mdss-dsi-panel-framerate = 120 for the panel -- so they are split
-	 * here the same way: this field now carries the rate, and dsi_host.c
-	 * takes the link clock from the DT property above.
-	 *
-	 * 120 * 1244 * 2736 == 90 * 1244 * 3648 == 408430080, so one clock value
-	 * describes both modes exactly.
+	 * .clock is the panel's nominal refresh rate, not the DSI link clock:
+	 * drm_mode_vrefresh() divides it by htotal*vtotal and that is the number
+	 * userspace sees.  The link clock comes from the DT property instead
+	 * (qcom,mdss-dsi-panel-clockrate = 0x419fed40, see dsi_host.c), the way
+	 * the factory declares the two separately.  120 * 1244 * 2736 ==
+	 * 90 * 1244 * 3648 == 408430080, so one value describes both modes.
 	 */
 	.clock = 408430,
 	.hdisplay = 1200,
@@ -1581,151 +1345,9 @@ static void m2582_restore_panel_te(struct m2582_panel *ctx)
 		dev_warn(ctx->dev, "failed to restore panel TE: %d\n", ret);
 }
 
-/*
- * Runtime panel health, the mainline form of the factory's ESD check: the panel
- * node arms qcom,esd-check-enabled with a reg_read of DCS 0x66 expecting 00 00,
- * polled from a timer while displaying.  It has to run at runtime, not only in
- * prepare(): a DDIC can answer commands on a healthy link and still not scan,
- * and the DPU side shows nothing.  Measured here, the readback reports 08 00
- * on a panel that never started scanning and 00 00 on one that displays.
- */
-#define M2582_MON_FIRST_MS	800
-#define M2582_MON_PERIOD_MS	3000
-#define M2582_MON_REPORT	20
-/* Longer than one frame at the panel's slowest floor, so a frozen DDIC shows. */
-#define M2582_MON_SCANLINE_GAP_US	50000
-
-struct m2582_mon_sample {
-	ssize_t power_len, status_len, dbv_len, scan_len[2];
-	u8 power, status[2], dbv[2], scan[2][2];
-};
-
-static void m2582_mon_read(struct m2582_panel *ctx, struct m2582_mon_sample *s)
-{
-	s->power_len = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_POWER_MODE, &s->power, 1);
-	s->status_len = m2582_read_panel_status(ctx, s->status);
-	s->dbv_len = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_DISPLAY_BRIGHTNESS, s->dbv, 2);
-	s->scan_len[0] = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_SCANLINE, s->scan[0], 2);
-	usleep_range(M2582_MON_SCANLINE_GAP_US, M2582_MON_SCANLINE_GAP_US + 1000);
-	s->scan_len[1] = m2582_dcs_read_lp(ctx, MIPI_DCS_GET_SCANLINE, s->scan[1], 2);
-}
-
-static void m2582_mon_describe(const struct m2582_mon_sample *s,
-			       char *buf, size_t len)
-{
-	snprintf(buf, len,
-		 "power %zd:%02x status %zd:%2ph dbv %zd:%2ph scan %zd:%2ph->%zd:%2ph",
-		 s->power_len, s->power, s->status_len, s->status,
-		 s->dbv_len, s->dbv, s->scan_len[0], s->scan[0],
-		 s->scan_len[1], s->scan[1]);
-}
-
-/*
- * Awake, in normal mode, displaying, and -- while the DDIC is scanning
- * continuously -- the scan is actually moving.  The scanline criterion is
- * skipped under adaptive refresh: an ADFR panel holds the last frame between
- * updates, so a frozen scanline there means it is idle, not dead.
- */
-static bool m2582_mon_healthy(const struct m2582_panel *ctx,
-			      const struct m2582_mon_sample *s)
-{
-	/*
-	 * 0x9c is the only power-mode value measured on this panel while it is
-	 * displaying: booster (0x80), sleep out (0x10), normal mode (0x08) and
-	 * display on (0x04).  A DCS display-off leaves 0x98, a DDIC that never
-	 * finished waking leaves 0x0c, and a dead booster leaves 0x1c with a
-	 * black screen -- all three are faults here.
-	 */
-	if (s->power_len != 1 || (s->power & 0x9c) != 0x9c)
-		return false;
-	if (s->status_len != 2 || s->status[0] || s->status[1])
-		return false;
-	if (ctx->adfr_on)
-		return true;
-
-	return s->scan_len[0] == 2 && s->scan_len[1] == 2 &&
-	       memcmp(s->scan[0], s->scan[1], sizeof(s->scan[0]));
-}
-
-/*
- * Re-send what a DDIC that lost its display needs, in the factory's own order:
- * sleep out, display on, TE on, then the brightness the backlight framework is
- * asking for.  prepare() sends the same four things after the power-on table.
- */
-static void m2582_mon_repair(struct m2582_panel *ctx)
-{
-	struct backlight_device *bl = ctx->panel.backlight;
-	int ret;
-
-	ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
-	if (!ret)
-		ret = m2582_send(ctx, &m2582_tear_on, 1);
-	if (!ret && bl) {
-		ret = __m2582_backlight_update(ctx,
-					       m2582_bl_to_dbv(bl->props.brightness));
-		if (!ret)
-			/* the ADFR floor follows the backlight level */
-			m2582_ltpo_apply(ctx);
-	}
-
-	dev_warn(ctx->dev, "panel repair %s\n", ret ? "failed" : "sent");
-}
-
-static void m2582_mon_work(struct work_struct *work)
-{
-	struct m2582_panel *ctx = container_of(to_delayed_work(work),
-					       struct m2582_panel, mon_work);
-	struct m2582_mon_sample s = {};
-	char desc[128];
-	bool again;
-
-	/*
-	 * The lock is what makes a sample atomic with respect to a modeset: no
-	 * prepare()/unprepare() can pull the rails while the DDIC is being read.
-	 * It is held across the scanline gap, i.e. for a fiftieth of a second.
-	 */
-	mutex_lock(&ctx->lock);
-	if (!ctx->powered)
-		goto out;
-
-	m2582_mon_read(ctx, &s);
-
-	if (!m2582_mon_healthy(ctx, &s)) {
-		ctx->mon_bad++;
-		if (ctx->mon_bad == 1 || !(ctx->mon_bad % M2582_MON_REPORT)) {
-			m2582_mon_describe(&s, desc, sizeof(desc));
-			dev_warn(ctx->dev, "panel not displaying (%u): %s\n",
-				 ctx->mon_bad, desc);
-		}
-		/*
-		 * Only touch a link that is still answering: a DDIC that fails
-		 * the power-mode read is either gone or being reset, and poking
-		 * it would turn a garage into a fire.
-		 */
-		if (s.power_len == 1)
-			m2582_mon_repair(ctx);
-	} else if (ctx->mon_bad) {
-		dev_info(ctx->dev, "panel displaying again after %u bad sample(s)\n",
-			 ctx->mon_bad);
-		ctx->mon_bad = 0;
-	} else if (ctx->mon_enabled && !ctx->mon_announced) {
-		m2582_mon_describe(&s, desc, sizeof(desc));
-		dev_dbg(ctx->dev, "panel monitor baseline: %s\n", desc);
-		ctx->mon_announced = true;
-	}
-
-out:
-	again = ctx->powered && ctx->mon_enabled;
-	mutex_unlock(&ctx->lock);
-	if (again)
-		schedule_delayed_work(&ctx->mon_work,
-				      msecs_to_jiffies(M2582_MON_PERIOD_MS));
-}
-
 static int m2582_prepare(struct drm_panel *panel)
 {
 	struct m2582_panel *ctx = container_of(panel, struct m2582_panel, panel);
-	bool skip_panel_init = m2582_feature_opt_in("panelskip");
 	ktime_t t_start = ktime_get();
 	int i, ret, rate_ret, pps_ret;
 
@@ -1734,8 +1356,8 @@ static int m2582_prepare(struct drm_panel *panel)
 	 * pre_enable (msm_dsi_host_power_on) brought up the PHY, PLL and link
 	 * clocks with the lanes in LP-11 -- the order prepare_prev_first sets --
 	 * and before the DPU timing engine/encoder runs.  That is DisplayDxe's
-	 * and vendor dsi_display_prepare()'s window: rails, reset pulse, all 107
-	 * commands, TE, ADFR and backlight, with no active frames.
+	 * and vendor dsi_display_prepare()'s window: rails, reset pulse, the whole
+	 * command table, TE, ADFR and backlight, with no active frames.
 	 */
 	mutex_lock(&ctx->lock);
 
@@ -1745,9 +1367,9 @@ static int m2582_prepare(struct drm_panel *panel)
 	 * the DDIC never sees a power-on: it then reports 0x9c / 00 00, accepts
 	 * writes and takes frames, but emits no light until the rails are really
 	 * cycled.  Each rail has exactly one DT consumer, so forcing them off
-	 * cannot disturb anything else.  panel_meizu_m2582.pwrcycle=1.
+	 * cannot disturb anything else.
 	 */
-	if (pwrcycle && !ctx->pwrcycle_done &&
+	if (!ctx->pwrcycle_done &&
 	    regulator_is_enabled(ctx->supplies[ARRAY_SIZE(m2582_supplies) - 1].consumer)) {
 		for (i = ARRAY_SIZE(m2582_supplies) - 1; i >= 0; i--) {
 			regulator_force_disable(ctx->supplies[i].consumer);
@@ -1776,72 +1398,25 @@ static int m2582_prepare(struct drm_panel *panel)
 	}
 	ctx->powered = true;
 
-
 	/*
 	 * The factory's reset sequence, from the panel node's
 	 * qcom,mdss-dsi-reset-sequence <1 5 0 5 1 26>: 5/5/26 ms, active low.
-	 *
-	 * m2582.features=panelnoreset drops just the panel reset pulse.
-	 * The legacy noreset also skips the MDSS reset; use panelnoreset to
-	 * distinguish DDIC state inheritance from DPU state inheritance.
-	 * m2582.features=panelskip drops
-	 * the pulse *and* the whole power-on table + PPS below, i.e. the DDIC is
-	 * left exactly as the bootloader (DisplayDxe) programmed it.  The vendor
-	 * stack never resets this panel on a normal boot: Android inherits the
-	 * bootloader's DDIC state through the continuous-splash handoff, while
-	 * this driver starts from a hard reset and replays the table.  Anything
-	 * the bootloader writes that is not part of the 107-packet table (the
-	 * 0x70 PPS snapshot is part of it -- the bootloader's own XML ends with
-	 * the same three packets) therefore survives on Android and is lost here.
+	 * The vendor stack inherits the bootloader's DDIC state instead, but this
+	 * driver starts from a hard reset and replays the whole table.
 	 */
-	if (!skip_panel_init &&
-	    !m2582_feature_opt_in("noreset") &&
-	    !m2582_feature_opt_in("panelnoreset")) {
-		gpiod_set_value_cansleep(ctx->reset, 0);
-		msleep(5);
-		gpiod_set_value_cansleep(ctx->reset, 1);
-		msleep(5);
-		gpiod_set_value_cansleep(ctx->reset, 0);
-		msleep(26);
-	}
-
-	/*
-	 * m2582.features=flbo15 keeps first_line_bpg_offset at 15 while nfl,
-	 * dec_delay and scale_increment_interval stay derived from 13, i.e. an
-	 * encoder whose own rate-control model is not self-consistent -- the
-	 * state the old table override produced.
-	 */
-
-
-	/*
-	 * m2582.features=flbo15full pins the same budget but re-derives the
-	 * dependent fields from it (nfl 1060, dec_delay 631, scale_increment
-	 * 689), so the model the encoder runs and the one the PPS describes
-	 * stay equal.
-	 */
-
-
-	/*
-	 * Block prediction off (m2582.features=nobp).  There is only one
-	 * drm_dsc_config on this board -- this ctx->dsc, handed to the DSI host
-	 * as dsi->dsc and from there to the DPU encoder -- so this assignment
-	 * and the one dsi_populate_dsc_params() makes under the same flag touch
-	 * the same field.  The encoder's registers only follow at the next
-	 * commit, because dsc_config() runs only when the encoder is dirty.
-	 */
-
+	gpiod_set_value_cansleep(ctx->reset, 0);
+	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset, 1);
+	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset, 0);
+	msleep(26);
 
 	/* the DSI host has re-derived the model for this modeset by now */
-	m2582_dsc_apply_pin(ctx);
-
 	m2582_patch_pps_version();
 
-	ret = 0;
-	if (!skip_panel_init) {
-		ret = m2582_send(ctx, m2582_on_cmds, ARRAY_SIZE(m2582_on_cmds));
-		if (!ret)
-			ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
-	}
+	ret = m2582_send(ctx, m2582_on_cmds, ARRAY_SIZE(m2582_on_cmds));
+	if (!ret)
+		ret = m2582_send(ctx, m2582_wake_cmds, ARRAY_SIZE(m2582_wake_cmds));
 
 	/*
 	 * The generated PPS, where the factory sends it: after the whole power-on
@@ -1861,24 +1436,12 @@ static int m2582_prepare(struct drm_panel *panel)
 
 	if (!ret) {
 		/*
-		 * Settle after the power-on set, documented with the cold-wake
-		 * trio: without it the DDIC does not execute the tail 11/29 (bad
-		 * boots read back 0x0c instead of 0x9c).
+		 * Settle after the power-on set: without it the DDIC does not
+		 * execute the tail Sleep Out / Display On (bad boots read back
+		 * 0x0c instead of 0x9c).
 		 */
 		msleep(M2582_WAKE_SETTLE_MS);
-		if (!skip_panel_init)
-			m2582_restore_panel_te(ctx);
-
-		/*
-		 * Arm the runtime check where the factory arms its own: as soon as
-		 * the panel is up, before the first frame is kicked off.
-		 */
-		if (ctx->mon_enabled) {
-			ctx->mon_bad = 0;
-			ctx->mon_announced = false;
-			schedule_delayed_work(&ctx->mon_work,
-					      msecs_to_jiffies(M2582_MON_FIRST_MS));
-		}
+		m2582_restore_panel_te(ctx);
 
 		/*
 		 * The backlight framework may have asked for a level while the rails
@@ -1916,7 +1479,6 @@ static int m2582_prepare(struct drm_panel *panel)
 		if (!ctx->ltpo_enabled && ctx->req_hz == 120)
 			goto out_unlock;
 
-
 		/*
 		 * Without adaptive refresh the floor stays at 30 Hz and
 		 * set_rate() also turns ADFR off; with it, the floor is the one
@@ -1937,7 +1499,7 @@ out_unlock:
 	mutex_unlock(&ctx->lock);
 
 	/*
-	 * The power-on table is 107 DSI writes and each waits up to 1200 ms for
+	 * The power-on table is ~100 DSI writes and each waits up to 1200 ms for
 	 * its DMA-done, so a run of lost interrupts does not fail the init -- it
 	 * makes it take minutes, with the display thread holding mode_config and
 	 * the panel frozen on its last frame.  Nothing else reports that.
@@ -1958,13 +1520,6 @@ static int m2582_unprepare(struct drm_panel *panel)
 {
 	struct m2582_panel *ctx = container_of(panel, struct m2582_panel, panel);
 	int i;
-
-	/*
-	 * Stop the monitor before taking the lock it samples under: the work holds
-	 * that lock while it reads the DDIC, so cancelling from inside it would
-	 * wait for a work that is waiting for us.
-	 */
-	cancel_delayed_work_sync(&ctx->mon_work);
 
 	mutex_lock(&ctx->lock);
 	if (ctx->powered) {
@@ -2027,225 +1582,6 @@ static const struct drm_panel_funcs m2582_panel_funcs = {
 
 static const struct backlight_ops m2582_bl_ops = { .update_status = m2582_backlight_update };
 
-/*
- * m2582: raw access to the DDIC's own command set.
- *
- * The panel has no host-visible address space; everything goes through DCS, and
- * the factory pages (0xaa10, 0xaa12, ...) are an index/data pair on top of it:
- * 0xf0 0xaa <page> selects the page, 0x65 <index> the register, and 0xcf carries
- * the byte -- the power-on table writes exactly that way.  Reading the pair back
- * is what turns "the sequence was sent" into "the DDIC holds this value", so a
- * claim about the panel's configuration can be checked instead of assumed.
- *
- *   w <b0> <b1> ...        one DCS write: 1-2 bytes short, 3+ long
- *   r <cmd> <len>          DCS read, len 1..10
- *   g <page> <idx> <len>   read len bytes at <page>/<idx>
- *   s <page> <idx> <byte>  write one byte at <page>/<idx>
- *   d <page> <idx> <count> read count consecutive indices, 16 per line
- */
-#define M2582_DCS_MAX	256
-/* one DCS read answers a single payload, i.e. ten bytes */
-#define M2582_DCS_RD	10
-
-static int m2582_dcs_page_get(struct m2582_panel *ctx, u8 page, u8 idx,
-			      u8 *buf, size_t len)
-{
-	u8 sel[3] = { 0xf0, 0xaa, page };
-	u8 at[2] = { 0x65, idx };
-	int ret;
-
-	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, sel, sizeof(sel));
-	if (ret < 0)
-		return ret;
-	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, at, sizeof(at));
-	if (ret < 0)
-		return ret;
-
-	return mipi_dsi_dcs_read(ctx->dsi, 0xcf, buf, len);
-}
-
-static int m2582_dcs_page_set(struct m2582_panel *ctx, u8 page, u8 idx, u8 val)
-{
-	u8 sel[3] = { 0xf0, 0xaa, page };
-	u8 at[2] = { 0x65, idx };
-	u8 wr[2] = { 0xcf, val };
-	int ret;
-
-	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, sel, sizeof(sel));
-	if (ret < 0)
-		return ret;
-	ret = mipi_dsi_dcs_write_buffer(ctx->dsi, at, sizeof(at));
-	if (ret < 0)
-		return ret;
-
-	return mipi_dsi_dcs_write_buffer(ctx->dsi, wr, sizeof(wr));
-}
-
-static ssize_t m2582_dcs_write(struct file *f, const char __user *ubuf,
-			       size_t len, loff_t *off)
-{
-	struct m2582_panel *ctx = file_inode(f)->i_private;
-	char buf[M2582_DCS_MAX + 32];
-	char *p, *cur, *tok;
-	unsigned int page, idx, arg, i;
-	u8 data[M2582_DCS_MAX], rx[M2582_DCS_RD];
-	int ret = 0, n = 0;
-
-	if (!ctx->powered)
-		return -ENODEV;
-	if (len == 0 || len >= sizeof(buf) - 1)
-		return -EINVAL;
-	if (copy_from_user(buf, ubuf, len))
-		return -EFAULT;
-	buf[len] = '\0';
-
-	p = strim(buf);
-	if (!*p)
-		return -EINVAL;
-	cur = p + 1;
-
-	mutex_lock(&ctx->lock);
-	switch (*p) {
-	case 'w':
-		while ((tok = strsep(&cur, " \t")) && n < M2582_DCS_MAX) {
-			u8 byte;
-
-			if (!*tok)
-				continue;
-			if (kstrtou8(tok, 16, &byte)) {
-				ret = -EINVAL;
-				break;
-			}
-			data[n++] = byte;
-		}
-		if (!ret && n) {
-			ret = mipi_dsi_dcs_write_buffer(ctx->dsi, data, n);
-			if (ret < 0)
-				pr_err("m2582-panel: dcs w failed %d\n", ret);
-			else
-				pr_info("m2582-panel: dcs w %d -> %*ph\n", n, n, data);
-		}
-		break;
-	case 'r':
-		if (sscanf(cur, "%x %u", &page, &arg) != 2 || !arg ||
-		    arg > M2582_DCS_RD) {
-			ret = -EINVAL;
-			break;
-		}
-		ret = mipi_dsi_dcs_read(ctx->dsi, page, rx, arg);
-		if (ret < 0)
-			pr_err("m2582-panel: dcs r %02x failed %d\n", page, ret);
-		else
-			pr_info("m2582-panel: dcs r %02x -> %*ph\n", page, ret, rx);
-		break;
-	case 'g':
-		if (sscanf(cur, "%x %x %u", &page, &idx, &arg) != 3 || !arg ||
-		    arg > M2582_DCS_RD) {
-			ret = -EINVAL;
-			break;
-		}
-		ret = m2582_dcs_page_get(ctx, page, idx, rx, arg);
-		if (ret < 0)
-			pr_err("m2582-panel: page %02x[%02x] read failed %d\n",
-			       page, idx, ret);
-		else
-			pr_info("m2582-panel: page %02x[%02x] -> %*ph\n",
-				page, idx, ret, rx);
-		break;
-	case 's':
-		if (sscanf(cur, "%x %x %x", &page, &idx, &arg) != 3) {
-			ret = -EINVAL;
-			break;
-		}
-		ret = m2582_dcs_page_set(ctx, page, idx, arg);
-		if (ret < 0)
-			pr_err("m2582-panel: page %02x[%02x] write failed %d\n",
-			       page, idx, ret);
-		else
-			pr_info("m2582-panel: page %02x[%02x] = %02x\n",
-				page, idx, arg);
-		break;
-	case 'd':
-		if (sscanf(cur, "%x %x %u", &page, &idx, &arg) != 3 || !arg ||
-		    arg > M2582_DCS_MAX || idx + arg > M2582_DCS_MAX) {
-			ret = -EINVAL;
-			break;
-		}
-		for (i = 0; i < arg; i++) {
-			ret = m2582_dcs_page_get(ctx, page, idx + i, &data[i], 1);
-			if (ret < 0) {
-				pr_err("m2582-panel: page %02x[%02x] read failed %d\n",
-				       page, idx + i, ret);
-				break;
-			}
-		}
-		if (ret < 0)
-			break;
-		for (i = 0; i < arg; i += 16) {
-			unsigned int chunk = min_t(unsigned int, 16, arg - i);
-
-			pr_info("m2582-panel: page %02x[%02x] %*ph\n",
-				page, idx + i, chunk, &data[i]);
-		}
-		break;
-	default:
-		ret = -EINVAL;
-	}
-	mutex_unlock(&ctx->lock);
-
-	return ret < 0 ? ret : len;
-}
-
-/*
- * On-demand capture of the same four reads the runtime check makes, with the
- * raw bytes kept so two machines can compare states instead of summaries.
- * Opening the file is the request -- there is no polling here.  The vendor has
- * the same thing as debugfs_esd_trigger_check.
- */
-static int m2582_ddic_state_show(struct seq_file *seq, void *unused)
-{
-	struct m2582_panel *ctx = seq->private;
-	struct m2582_mon_sample s = {};
-	char desc[128];
-
-	mutex_lock(&ctx->lock);
-	if (!ctx->powered) {
-		mutex_unlock(&ctx->lock);
-		return -ENODEV;
-	}
-	m2582_mon_read(ctx, &s);
-	mutex_unlock(&ctx->lock);
-
-	m2582_mon_describe(&s, desc, sizeof(desc));
-	seq_printf(seq, "%s\nhealthy: %d\n", desc, m2582_mon_healthy(ctx, &s));
-
-	return 0;
-}
-DEFINE_SHOW_ATTRIBUTE(m2582_ddic_state);
-
-/* Force one health sample now instead of waiting for the period. */
-static ssize_t m2582_check_write(struct file *f, const char __user *ubuf,
-				 size_t len, loff_t *off)
-{
-	struct m2582_panel *ctx = file_inode(f)->i_private;
-
-	if (!ctx->mon_enabled)
-		return -ENODEV;
-	schedule_delayed_work(&ctx->mon_work, 0);
-
-	return len;
-}
-
-static const struct file_operations m2582_check_fops = {
-	.write = m2582_check_write,
-	.llseek = noop_llseek,
-};
-
-static const struct file_operations m2582_dcs_fops = {
-	.write = m2582_dcs_write,
-	.llseek = noop_llseek,
-};
-
 static int m2582_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -2293,24 +1629,20 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	dsi->mode_flags = MIPI_DSI_MODE_NO_EOT_PACKET |
 		MIPI_DSI_CLOCK_NON_CONTINUOUS;
 	/*
-	 * The geometry is the factory's: bit-per-component = 10,
-	 * bit-per-pixel = 8, slice 600 x 30.  The 8 bpp is not a derived value --
-	 * it is what the factory stack transmits, and the DSI controller
-	 * registers of a running Android confirm it: DSI_CMD_MDP_STREAM0_CTRL
-	 * carries a word count of 601 (600 payload bytes plus the
-	 * write_memory_start command) and COMMAND_COMPRESSION_MODE_CTRL2 a
-	 * stream0 slice width of 0x258, while STREAM0_TOTAL reports an H_TOTAL of
-	 * 200 = 1200 bytes of compressed line over a 48-bit databus.  There is no
-	 * 10 bpp anywhere in the factory register set.
+	 * The geometry is the factory's: 10 bpc in, 8 bpp on the wire, slice
+	 * 600 x 30.  The 8 bpp is transmitted, not derived: on a running Android
+	 * DSI_CMD_MDP_STREAM0_CTRL reports a word count of 601 and
+	 * COMMAND_COMPRESSION_MODE_CTRL2 a slice width of 0x258, i.e. 1200
+	 * compressed bytes per line; no factory register is set for 10 bpp.
 	 */
 	ctx->dsc.dsc_version_major = 1;
-	/* DSC 1.2, like the factory: the vendor encoder's own
-	 * DSC_MAIN_CONF[31:28] reads 1.2 and this panel's 0x70 payload starts
-	 * with 0x12.  The PPS this driver sends must carry the same version the
-	 * encoder advertises, or the two models disagree by construction.
-	 * m2582.features=dsc11 is the opt-out for a controlled A/B.  Both arms
-	 * assign: the struct is zeroed, so the default is otherwise DSC 1.0. */
-	ctx->dsc.dsc_version_minor = m2582_feature_opt_in("dsc11") ? 1 : 2;
+	/*
+	 * DSC 1.2, like the factory: the vendor encoder's own
+	 * DSC_MAIN_CONF[31:28] reads 1.2 and the panel's 0x70 payload starts with
+	 * 0x12.  The PPS has to carry the version the encoder advertises, and the
+	 * struct is zeroed, so this must be assigned (the default is DSC 1.0).
+	 */
+	ctx->dsc.dsc_version_minor = 2;
 	/* The factory geometry, byte for byte: 1200x2670, 10 bpc in, 8 bpp on the
 	 * wire, two 600x30 slices of 600 bytes each.  See m2582_verify_pps().
 	 */
@@ -2327,15 +1659,6 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	 */
 	ctx->dsc.block_pred_enable = true;
 	ctx->dsc.first_line_bpg_offset = 0;
-	/*
-	 * No first-line pin by default: the model dsi_populate_dsc_params()
-	 * derives is the factory's rule (budget 13 at a 30-row slice, and
-	 * nfl/dec/scale_increment from the shared formula).  Pinning a larger
-	 * budget hides an encoder/decoder mismatch at the cost of coarser
-	 * quantisation on lines 2..30, so it stays an opt-in arm
-	 * (m2582.features=flbo15full).
-	 */
-	ctx->dsc_flbo_pin = 0;
 	dsi->dsc = &ctx->dsc;
 	/*
 	 * The power-on sequence must travel over a live DSI link, so the panel has
@@ -2353,7 +1676,6 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	 * already in, so that the first m2582_set_rate() sends only a mode set.
 	 */
 	mutex_init(&ctx->lock);
-	INIT_DELAYED_WORK(&ctx->mon_work, m2582_mon_work);
 	ctx->family = 120;
 	ctx->min_hz = 30;
 
@@ -2364,31 +1686,13 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	 * where the vendor also refuses to go.
 	 */
 	ctx->ltpo_enabled = m2582_feature_opt_in("ltpo");
-	/*
-	 * On by default: this only ever acts on a DDIC that says it is not
-	 * displaying, and a boot without it is a boot that can come up dark with
-	 * nothing in the log.  m2582.disable=panelmon turns it off, which is
-	 * also how the repair path is A/B'd.
-	 */
-	ctx->mon_enabled = !m2582_feature_opt_out("panelmon");
 
 	drm_panel_add(&ctx->panel);
 
 	ret = mipi_dsi_attach(dsi);
 	if (ret) {
-		debugfs_remove_recursive(ctx->debugfs);
 		drm_panel_remove(&ctx->panel);
 		return ret;
-	}
-
-	if (ctx->mon_enabled) {
-		ctx->debugfs = debugfs_create_dir("m2582-panel", NULL);
-		debugfs_create_file("ddic-state", 0444, ctx->debugfs, ctx,
-				    &m2582_ddic_state_fops);
-		debugfs_create_file("dcs", 0200, ctx->debugfs, ctx,
-				    &m2582_dcs_fops);
-		debugfs_create_file("check", 0200, ctx->debugfs, ctx,
-				    &m2582_check_fops);
 	}
 
 	return 0;
@@ -2398,9 +1702,6 @@ static void m2582_remove(struct mipi_dsi_device *dsi)
 {
 	struct m2582_panel *ctx = mipi_dsi_get_drvdata(dsi);
 
-	cancel_delayed_work_sync(&ctx->mon_work);
-	debugfs_remove_recursive(ctx->debugfs);
-	ctx->debugfs = NULL;
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
 }
