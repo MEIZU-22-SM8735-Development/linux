@@ -11,7 +11,6 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
-#include <linux/meizu-m2582.h>
 #include <linux/of_irq.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm_opp.h>
@@ -32,8 +31,6 @@
 #include "msm_kms.h"
 #include "msm_gem.h"
 #include "phy/dsi_phy.h"
-
-#include <linux/debugfs.h>
 
 #define DSI_RESET_TOGGLE_DELAY_MS 20
 
@@ -164,18 +161,6 @@ struct msm_dsi_host {
 	spinlock_t intr_lock; /* Protect interrupt ctrl register */
 
 	u32 err_work_state;
-	/*
-	 * Sticky OR of every err_work_state this link has reported since power
-	 * on.  err_work_state itself is cleared by dsi_err_worker() on every
-	 * pass and its print is rate limited, so a link error that happened
-	 * once during boot leaves nothing for a later reader to see; this does.
-	 */
-	u32 err_seen;
-	/* Separate errors during boot from errors during a pattern test. */
-	u32 fifo_error_count;
-	u32 mdp_underflow_count;
-	/* sticky OR of the raw STATUS0 word, see dsi_error() */
-	u32 status0_seen;
 	struct work_struct err_work;
 	struct workqueue_struct *workqueue;
 
@@ -186,19 +171,6 @@ struct msm_dsi_host {
 	/* DSI v2 TX buffer */
 	void *tx_buf;
 	dma_addr_t tx_buf_paddr;
-
-	/*
-	 * m2582.features=cmdphys: the controller's command DMA reads physical
-	 * memory, not IOVAs.  The factory's runtime dump shows it fetching from
-	 * 0xfff0c000, an address inside the DRAM bank that fills the top of the
-	 * 32-bit space (arch/arm64/boot/dts/qcom/meizu-m2582-memory.dtsi:
-	 * 0xffe00000 + 0x200000), so what the register wants is a physical
-	 * address.  Our normal path hands it the GEM buffer's IOVA, which is why
-	 * the transfer completes and the panel never sees the bytes.  This buffer
-	 * is coherent (physically contiguous) and small enough for one packet.
-	 */
-	void *cmd_dma_buf;
-	dma_addr_t cmd_dma_paddr;
 
 	int tx_size;
 
@@ -236,12 +208,8 @@ struct msm_dsi_host {
 	bool power_on;
 	bool enabled;
 	int irq;
+	/* CMD_DMA_DONE bit seen by the IRQ handler, for dsi_wait_for_bta_done(). */
 	u32 last_isr;
-
-	/* Per-frame accounting used by the IRQ handler and the kickoff timeout. */
-	u32 mdp_done_count;
-	u32 mdp_done_status0_or;
-	u32 isr_or;
 };
 
 static inline u32 dsi_read(struct msm_dsi_host *msm_host, u32 reg)
@@ -739,22 +707,16 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
 	/*
-	 * m2582: the panel node declares its own link rate
-	 * (qcom,mdss-dsi-panel-clockrate), the way the factory does, because
-	 * mode->clock now carries the panel's nominal refresh rate instead of
-	 * the synthetic clock this driver used to bend to get the byte clock
-	 * right.  Deriving the link from mode->clock would ask for 408.43 MHz
-	 * where the PHY needs 627.126 MHz, i.e. 1.5354x too little.
+	 * The panel node carries its own link rate
+	 * (qcom,mdss-dsi-panel-clockrate), the way the factory declares it,
+	 * because mode->clock is the panel's nominal refresh rate here rather
+	 * than a link clock: deriving the link from it asks for 408.43 MHz
+	 * where the PHY needs 627.126 MHz.
 	 */
 	if (msm_host->link_bit_clk && msm_host->dsc &&
 	    !(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)) {
-		/* one bit per lane per bit clock; the controllers want bytes */
+		/* one bit per lane per bit clock; the controllers count bytes */
 		msm_host->byte_clk_rate = msm_host->link_bit_clk / 8;
-		/*
-		 * Command-mode DSC hands compressed data to the controller, so the
-		 * pixel divider is 3 (DIV_CTRL_7_4 = 3): the factory's own DSI
-		 * reports PIXEL_CLK 183.5 MHz against BYTE_CLK 137.625 MHz.
-		 */
 		msm_host->pixel_clk_rate = msm_host->byte_clk_rate * 4 / 3;
 		DBG("pclk=%lu, bclk=%lu (panel-clockrate)",
 		    msm_host->pixel_clk_rate, msm_host->byte_clk_rate);
@@ -765,19 +727,17 @@ static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 							msm_host->mode);
 
 	/*
-	 * For a command mode panel the pixel clock is how fast the interface hands
-	 * compressed data to the controller, so it must not be reduced by the
-	 * compression ratio the way upstream does it for the link.  The factory's
-	 * stack runs this PHY with the pixel divider at 3 (DIV_CTRL_7_4 = 3,
-	 * CLK_CFG0 = 0x31) and its DSI reports PIXEL_CLK = 183.5 MHz against
-	 * BYTE_CLK = 137.625 MHz = byte_clk * 4 / 3; video mode keeps upstream's value.
+	 * Command mode hands compressed data to the controller, so the pixel
+	 * clock must not be scaled by the compression ratio: the factory runs
+	 * the divider at 3 (DIV_CTRL_7_4 = 3, CLK_CFG0 = 0x31) and its DSI
+	 * reports PIXEL_CLK 183.5 MHz against BYTE_CLK 137.625 MHz = 4/3.
+	 * Video mode keeps upstream's value.
 	 */
 	if (msm_host->dsc && !(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
 		msm_host->pixel_clk_rate = msm_host->byte_clk_rate * 4 / 3;
 	else
 		msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode,
 						msm_host->dsc, is_bonded_dsi);
-
 
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
@@ -1108,36 +1068,6 @@ static void dsi_update_dsc_timing(struct msm_dsi_host *msm_host, bool is_cmd_mod
 	 *
 	 * Since the current driver only supports slice_per_pkt = 1,
 	 * pkt_per_line will be equal to slice per intf for now.
-	 */
-	/*
-	 * "dsione": force one packet per line carrying both slices.
-	 *
-	 * This is the *deviation*, not the factory's shape.  The factory's own
-	 * controller was captured on this board (debugfs, screen on, command
-	 * mode) as
-	 *
-	 *	CTRL = 0x39003941    CTRL2 = 0x00000258
-	 *
-	 * and with the field layout from the generated header
-	 * (stream0: DATATYPE bits[13:8], PKT_PER_LINE bits[7:6],
-	 * EOL_BYTE_NUM bits[5:4], EN bit0; CTRL2 STREAM0_SLICE_WIDTH bits[15:0])
-	 * that decodes to
-	 *
-	 *	stream0: DT 0x39, EOL 0, PKT_PER_LINE = 1, EN = 1
-	 *	stream1: DT 0x39, EOL 0, PKT_PER_LINE = 0, EN = 0
-	 *	CTRL2  : slice width 600 = slice_chunk_size
-	 *
-	 * PKT_PER_LINE is written as (pkt_per_line >> 1) below, so a field value
-	 * of 1 means **two packets per line** -- exactly what the default
-	 * produces (slice_per_intf = 2).  An earlier revision of this comment
-	 * claimed the factory ran "PKT_PER_LINE = 0, one packet per line"; that
-	 * misreading is what the dsione arm was built on, and it is wrong.
-	 *
-	 * Note also: the vendor's DSI register window is shifted +4 in this
-	 * region relative to this tree's generated map.  The factory's CTRL sits
-	 * at 0x2a8 (this tree's 0x2a4) and its CTRL2 at 0x2ac (this tree's
-	 * 0x2a8), which is why the captured dump appears to put the framing
-	 * value in the "wrong" register.
 	 */
 	pkt_per_line = slice_per_intf;
 
@@ -1863,7 +1793,6 @@ static void dsi_err_worker(struct work_struct *work)
 	u32 status = msm_host->err_work_state;
 
 	pr_err_ratelimited("%s: status=%x\n", __func__, status);
-	msm_host->err_seen |= status;
 	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW)
 		dsi_sw_reset(msm_host);
 
@@ -1929,14 +1858,11 @@ static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 
 	/* fifo underflow, overflow (exclude normal Lane Empty bits 16, 20, 24, 28) */
 	if (err) {
-		msm_host->fifo_error_count++;
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, err);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
-		if (err & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW) {
-			msm_host->mdp_underflow_count++;
+		if (err & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
 			msm_host->err_work_state |=
 					DSI_ERR_STATE_MDP_FIFO_UNDERFLOW;
-		}
 	}
 }
 
@@ -1969,19 +1895,6 @@ static void dsi_error(struct msm_dsi_host *msm_host)
 {
 	/* disable dsi error interrupt */
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 0);
-
-	/*
-	 * Sticky copy of the raw status word, taken before dsi_status() clears
-	 * the bits it knows about.
-	 *
-	 * The decoded paths only decode the bits this driver has names for, and
-	 * the vendor's own header puts interleave-operation contention at error
-	 * interrupt index 13 while this tree tests STATUS0 bit 31.  Whatever the
-	 * truth is for this silicon, a raw word that is never cleared means no
-	 * status bit can hide from a later reader: anything that was ever set
-	 * shows up there, and can be decoded after the fact.
-	 */
-	msm_host->status0_seen |= dsi_read(msm_host, REG_DSI_STATUS0);
 
 	dsi_clk_status(msm_host);
 	dsi_fifo_status(msm_host);
@@ -2018,21 +1931,6 @@ static irqreturn_t dsi_host_irq(int irq, void *ptr)
 
 	if (isr & DSI_IRQ_CMD_DMA_DONE)
 		complete(&msm_host->dma_comp);
-
-	/*
-	 * m2582: the command-mode frame engine is the one link in the chain the
-	 * driver never watched.  DSI_IRQ_MASK_CMD_MDP_DONE is enabled in
-	 * dsi_op_mode_config(), but nothing counted the resulting status bit, so
-	 * "the DPU finished every frame" said nothing about whether the DSI ever
-	 * finished reading one.  Count them and keep the raw STATUS0 word seen at
-	 * each completion.
-	 */
-	msm_host->isr_or |= isr;
-	if (isr & DSI_IRQ_CMD_MDP_DONE) {
-		msm_host->mdp_done_count++;
-		msm_host->mdp_done_status0_or |=
-			dsi_read(msm_host, REG_DSI_STATUS0);
-	}
 
 	return IRQ_HANDLED;
 }
@@ -2228,69 +2126,34 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	dsc->convert_rgb = !(dsc->native_422 || dsc->native_420);
 	dsc->vbr_enable = 0;
 
-	/* Block prediction is on: the panel node sets
-	 * qcom,mdss-dsc-block-prediction-enable, and both ends of the link read
-	 * the flag from the same struct, so there is nothing to switch here.
-	 */
-
 	/*
-	 * DSC 1.2, like the factory.  Two factory-side sources agree, and they
-	 * are independent of each other: the vendor encoder's own
-	 * DSC_MAIN_CONF[31:28] reads 1.2 on a running Android, and the 0x70
-	 * payload in the panel's device-tree node starts with 0x12.  The 1.1
-	 * arm below is the deviation this board carried while the panel was
-	 * brought up under a broken supply rail; it stays available as an
-	 * opt-out for a controlled A/B and is never the default.
-	 *
-	 * What the 1.1 arm was hiding, recorded so it is not rediscovered: DSC
-	 * 1.2 carries a decoder-side rule that is never signalled in the
-	 * bitstream (the forced "very flat" QP on the first group after each
-	 * line's first), so a 1.2 decoder driven by a 1.1-trajectory encoder
-	 * disagrees from the second line of every slice onward, which shows as
-	 * 30-row banding.  Measured 2026-10-25 with a 1.2 PPS against a build
-	 * that still selected the 1.1 rate-control table.  This build pairs the
-	 * 1.2 version with the 1.2 table, so the two ends no longer run mixed.
-	 *
-	 * Both arms have to assign: drm_dsc_config is zeroed, so "leave it
-	 * alone" advertises DSC 1.0, which no part of this stack expects (the
-	 * panel driver's own m2582_verify_pps() is what caught that).
+	 * DSC 1.2, like the factory: the vendor encoder's DSC_MAIN_CONF[31:28]
+	 * reads 1.2 on a running Android and the 0x70 payload in the panel node
+	 * starts with 0x12.  drm_dsc_config is zeroed, so this has to be
+	 * assigned -- leaving it alone advertises DSC 1.0.
 	 */
-	dsc->dsc_version_minor = m2582_feature_opt_in("dsc11") ? 1 : 2;
+	dsc->dsc_version_minor = 2;
 
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
 	/*
-	 * The rate-control tables follow the advertised version, the same way
-	 * the factory driver's sde_dsc_index_map does: DSC 1.1 4:4:4 8bpp/10bpc
-	 * is its DSC_V11_10BPC_8BPP row, which is what DRM_DSC_1_1_PRE_SCR
-	 * carries (range_max_qp[0] = 4 per VESA 1.1 Table E-5, and
-	 * first_line_bpg_offset = 12).  The 1.2 row is the one that differs --
-	 * min_qp[13..14] 11/17 vs 13/16 and max_qp[0] 4 vs 8 -- so this is not
-	 * a cosmetic switch.
-	 *
-	 * The factory tree also sets qcom,mdss-dsc-rc-override_v1, which makes
-	 * the vendor driver swap the range_bpg_offset table for
-	 * sde_dsc_rc_range_bpg_override_v1.  For this rate (8bpp) and format
-	 * both the 1.1 and the 1.2 rows are identical in the two arrays in
-	 * sde_dsc_helper.c, so the DT property has no effect here and needs no
-	 * separate handling.  It does matter for the other ratio types, so a
-	 * different panel or bit depth would have to pass the override table in.
+	 * DSC 1.2 4:4:4 8bpp/10bpc, the row the factory's sde_dsc_index_map
+	 * picks.  It is not interchangeable with the 1.1 row (min_qp[13..14]
+	 * 11/17 vs 13/16, max_qp[0] 4 vs 8), so version and table move together.
 	 */
-	ret = drm_dsc_setup_rc_params(dsc, dsc->dsc_version_minor == 1 ?
-				      DRM_DSC_1_1_PRE_SCR : DRM_DSC_1_2_444);
+	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_2_444);
 	if (ret) {
 		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
 		return ret;
 	}
 
 	/*
-	 * The first-line budget follows the vendor's own rule for DSC 1.2 4:4:4
-	 * (_get_dsc_v1_2_bpg_offset(), inlined into sde_dsc_populate_dsc_config()
-	 * in msm_drm.ko): slice height picks the budget, and it is clamped to
-	 * what the first line can actually carry.  Everything else in the
-	 * rate-control model is derived from this number, which is why it has to
-	 * be settled before drm_dsc_compute_rc_parameters() runs.
+	 * The first-line budget follows the vendor's rule for DSC 1.2 4:4:4
+	 * (_get_dsc_v1_2_bpg_offset() in msm_drm.ko): slice height picks the
+	 * budget, clamped to what the first line can actually carry.  The rest
+	 * of the rate-control model derives from this number, so it has to be
+	 * settled before drm_dsc_compute_rc_parameters().
 	 */
 	{
 		/* bits_per_pixel carries four fractional bits. */
@@ -2298,16 +2161,7 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 		u32 uncompressed_bpg_rate;
 		u32 flbo;
 
-		if (dsc->dsc_version_minor == 1)
-			/*
-			 * The factory's DSC 1.1 rule, from sde_dsc_populate_dsc_params()
-			 * in msm_drm.ko: 15 when the panel asks for the 1.1 "SCR"
-			 * variant, 12 otherwise.  This panel's node has no
-			 * qcom,mdss-dsc-scr-version, so it is 12 -- and the factory's
-			 * own 0x70 payload carries exactly that.
-			 */
-			flbo = 12;
-		else if (dsc->slice_height < 8)
+		if (dsc->slice_height < 8)
 			flbo = 2 * (dsc->slice_height - 1);
 		else if (dsc->slice_height < 20)
 			flbo = 12;
@@ -2440,7 +2294,6 @@ static int dsi_host_get_id(struct msm_dsi_host *msm_host)
 	return -EINVAL;
 }
 
-
 int msm_dsi_host_init(struct msm_dsi *msm_dsi)
 {
 	struct msm_dsi_host *msm_host = NULL;
@@ -2454,7 +2307,6 @@ int msm_dsi_host_init(struct msm_dsi *msm_dsi)
 
 	msm_host->pdev = pdev;
 	msm_dsi->host = &msm_host->base;
-
 
 	ret = dsi_host_parse_dt(msm_host);
 	if (ret)
@@ -2860,10 +2712,6 @@ out:
 #define DSI_VBIF_CTRL_PRIORITY__MASK	0x00000007
 
 /*
- * Explicit command-FIFO fallback. Normal panel commands use host-memory DMA.
- */
-#define REG_DSI_TPG_CMD_DMA_FIFO	0x00000178
-/*
  * The factory's command kickoff (dsi_ctrl_hw_cmn_kickoff_command, Meizu
  * msm_drm.ko @0x14bda4) touches two registers mainline's dsi.xml has no name
  * for: 0x50 and 0x390 in the factory header, i.e. +4 from this driver's, so
@@ -2911,110 +2759,44 @@ int msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 				 u32 len)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
-	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
-	const u32 *pkt = cfg_hnd->ops->tx_buf_get(msm_host);
-	u32 i, dwords = DIV_ROUND_UP(len, 4);
-	int ret = 0;
+	u32 reg;
 
 	/*
 	 * Raise this controller's bus priority, as the factory does in its
-	 * command kickoff.  It is sticky, so the frames the MDP feeds through
-	 * this same block inherit it; the bootloader and the vendor's Android
-	 * both leave DSI_VBIF_CTRL at 0x7 here.
+	 * command kickoff.  The setting is sticky, so the frames the MDP feeds
+	 * through this same block inherit it.
 	 */
 	dsi_write(msm_host, REG_DSI_VBIF_CTRL,
 		  dsi_read(msm_host, REG_DSI_VBIF_CTRL) |
 		  DSI_VBIF_CTRL_PRIORITY__MASK);
 
-	if (IS_ERR(pkt))
-		return PTR_ERR(pkt);
+	/*
+	 * This bit selects the vendor's esync multi-burst mode, not command
+	 * buffer batching.  The M2582 has no esync configuration, so keep it
+	 * clear even when the buffer holds several packet descriptors.
+	 */
+	reg = dsi_read(msm_host, REG_DSI_CMD_MODE_DMA_CTRL_1);
+	reg &= ~BIT(1);
+	dsi_write(msm_host, REG_DSI_CMD_MODE_DMA_CTRL_1, reg);
 
 	/*
-	 * The factory fetches panel commands from memory. The FIFO workaround
-	 * acknowledges transfers but produces content-dependent DSC corruption
-	 * with the stock model; use it only with explicit cmdpath_fifo opt-in.
+	 * The factory re-asserts the FIFO control bits on every kickoff
+	 * (dsi_ctrl_hw_cmn_kickoff_command ORs 0x110000 into them) and leaves
+	 * the test-pattern generator off; mainline does neither on this path.
+	 * Reproduce both so the DMA path is independent of what ran before it.
 	 */
-	if (!m2582_feature_opt_in("cmdpath_fifo")) {
-		u32 reg;
-
-		/*
-		 * This bit selects the vendor's esync multi-burst mode, not command
-		 * buffer batching. The M2582 has no esync configuration, so keep it
-		 * clear even when the buffer contains several packet descriptors.
-		 */
-		reg = dsi_read(msm_host, REG_DSI_CMD_MODE_DMA_CTRL_1);
-		reg &= ~BIT(1);
-		dsi_write(msm_host, REG_DSI_CMD_MODE_DMA_CTRL_1, reg);
-
-		/*
-		 * The factory re-asserts the FIFO control bits on every kickoff
-		 * (dsi_ctrl_hw_cmn_kickoff_command ORs 0x110000 into it), and it
-		 * also leaves the test-pattern generator off; mainline only writes
-		 * the former once at bring-up and only clears the latter on its
-		 * FIFO path.  Reproduce both here so the DMA path is independent of
-		 * whatever ran before it.
-		 */
-		dsi_write(msm_host, REG_DSI_DMA_FIFO_CTRL,
-			  dsi_read(msm_host, REG_DSI_DMA_FIFO_CTRL) | 0x110000);
-		dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
-
-		dsi_write(msm_host, REG_DSI_DMA_BASE, dma_base);
-		reinit_completion(&msm_host->dma_comp);
-		dsi_write(msm_host, REG_DSI_DMA_LEN, len & 0xffffff);
-		/* base and length latched before the trigger is raised */
-		wmb();
-		dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
-		if (!dsi_cmd_wait_done(msm_host)) {
-			ret = -ETIMEDOUT;
-			goto put_tx_buf;
-		}
-		ret = 0;
-		goto put_tx_buf;
-	}
-
-	/* The FIFO path takes the packet from the TX buffer, not from dma_base. */
-	(void)dma_base;
-
-	/* Drop whatever the previous transfer left in the FIFO. */
+	dsi_write(msm_host, REG_DSI_DMA_FIFO_CTRL,
+		  dsi_read(msm_host, REG_DSI_DMA_FIFO_CTRL) | 0x110000);
 	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
-	dsi_write(msm_host, REG_DSI_TPG_DMA_FIFO_RESET, 1);
-	udelay(1);
-	dsi_write(msm_host, REG_DSI_TPG_DMA_FIFO_RESET, 0);
 
-	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL,
-		  DSI_TEST_PATTERN_GEN_CTRL_CMD_DMA_TPG_EN |
-		  DSI_TEST_PATTERN_GEN_CTRL_TPG_DMA_FIFO_MODE |
-		  DSI_TEST_PATTERN_GEN_CTRL_CMD_DMA_PATTERN_SEL(3));
-	for (i = 0; i < dwords; i++)
-		dsi_write(msm_host, REG_DSI_TPG_CMD_DMA_FIFO, pkt[i]);
-	/* An odd DWORD count needs one trailing zero DWORD. */
-	if (dwords & 1)
-		dsi_write(msm_host, REG_DSI_TPG_CMD_DMA_FIFO, 0);
-
-	/*
-	 * The factory's kickoff_fifo_command() is followed immediately by
-	 * reset_cmd_fifo() and then dsi_ctrl_dma_cmd_wait_for_done(): the next command
-	 * may not start until CMD_MODE_DMA_DONE says this one is on the wire.  Polling
-	 * CMD_MODE_DMA_BUSY is no substitute -- the engine has not set that bit when
-	 * the poll's first read lands, so the poll can "complete" a transfer that
-	 * never started and the next group's FIFO reset cuts it short.
-	 */
+	dsi_write(msm_host, REG_DSI_DMA_BASE, dma_base);
 	reinit_completion(&msm_host->dma_comp);
-	dsi_write(msm_host, REG_DSI_DMA_LEN, len);
-	/* the length has to be in place before the trigger */
+	dsi_write(msm_host, REG_DSI_DMA_LEN, len & 0xffffff);
+	/* base and length latched before the trigger is raised */
 	wmb();
 	dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
 
-	/* reset_cmd_fifo(), as the factory does right after the trigger. */
-	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
-
-	ret = dsi_cmd_wait_done(msm_host) ? 0 : -ETIMEDOUT;
-
-put_tx_buf:
-	if (cfg_hnd->ops->tx_buf_put)
-		cfg_hnd->ops->tx_buf_put(msm_host);
-
-	return ret;
+	return dsi_cmd_wait_done(msm_host) ? 0 : -ETIMEDOUT;
 }
 
 void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,

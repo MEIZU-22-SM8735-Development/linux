@@ -30,12 +30,9 @@ FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(msm_fbdev,
 				   drm_fb_helper_damage_area)
 
 /*
- * Page lookup for the deferred-I/O handler.
- *
- * Equivalent to drm_fbdev_shmem_get_page(), which cannot be used here because
- * this driver does not build drm_fbdev_shmem.o. msm keeps its pages in
- * msm_gem_object::pages, populated by msm_gem_get_pages() while the buffer is
- * mapped, which is exactly the lifetime over which the handler runs.
+ * Equivalent to drm_fbdev_shmem_get_page(), which this driver cannot use
+ * because it does not build drm_fbdev_shmem.o: the pages live in
+ * msm_gem_object::pages, valid while the buffer is mapped.
  */
 static struct page *msm_fbdev_get_page(struct fb_info *info,
 				       unsigned long offset)
@@ -170,11 +167,10 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 		goto fail;
 	}
 	/*
-	 * FBINFO_VIRTFB: this framebuffer is in system memory, so the fb_ops
-	 * below are the sys_* ones (FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS), and
-	 * those warn once per call when the flag is clear.  There is nothing to
-	 * assign to screen_base -- it and screen_buffer are the same union
-	 * member (include/linux/fb.h).
+	 * The framebuffer is in system memory, so fb_ops are the sys_* deferred
+	 * ones; they warn once per call unless FBINFO_VIRTFB is set.  There is
+	 * nothing to assign to screen_base: it and screen_buffer are the same
+	 * union member.
 	 */
 	fbi->flags |= FBINFO_VIRTFB;
 	fbi->screen_size = bo->size;
@@ -182,10 +178,9 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 	fbi->fix.smem_len = bo->size;
 
 	/*
-	 * M2582: fb_ops is built from FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(), so
-	 * dirty pages only become damage callbacks once fbdefio is installed;
-	 * as fb_deferred_io_init() was never called, no commit was ever
-	 * requested for the framebuffer contents written by fb_write().
+	 * fb_ops comes from FB_GEN_DEFAULT_DEFERRED_SYSMEM_OPS(), which only
+	 * turns dirty pages into damage callbacks once fbdefio is installed;
+	 * without fb_deferred_io_init() fb_write() output is never committed.
 	 */
 	helper->fbdefio.delay = HZ / 20;
 	helper->fbdefio.get_page = msm_fbdev_get_page;

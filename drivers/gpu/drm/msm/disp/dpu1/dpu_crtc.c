@@ -27,8 +27,6 @@
 #include "dpu_hw_lm.h"
 #include "dpu_hw_ctl.h"
 #include "dpu_hw_dspp.h"
-#include "dpu_hw_reg_dma.h"
-#include <linux/meizu-m2582.h>
 #include "dpu_crtc.h"
 #include "dpu_plane.h"
 #include "dpu_encoder.h"
@@ -849,8 +847,6 @@ static void _dpu_crtc_get_gc_lut(struct drm_crtc_state *state,
 	gc_lut->flags = 0;
 }
 
-
-
 static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 {
 	struct drm_crtc_state *state = crtc->state;
@@ -902,23 +898,6 @@ static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)
 			ctl->ops.update_pending_flush_dspp(ctl,
 				mixer[i].hw_dspp->idx, DPU_DSPP_GC);
 		}
-
-		/*
-		 * Stage the sub-pixel rendering configuration.  Mainline has no
-		 * catalogue entry for it, so the block only has an op when the
-		 * driver was told the panel needs it (m2582.features=spr).
-		 */
-		if (dspp->ops.setup_spr) {
-			dspp->ops.setup_spr(dspp);
-
-			/*
-			 * SPR has its own flush bit: like every DSPP colour
-			 * block it stays shadowed until that bit is written to
-			 * the per-DSPP flush register at CTL flush time.
-			 */
-			ctl->ops.update_pending_flush_dspp(ctl,
-				mixer[i].hw_dspp->idx, DPU_DSPP_SPR);
-		}
 	}
 }
 
@@ -953,12 +932,6 @@ static void dpu_crtc_atomic_begin(struct drm_crtc *crtc,
 	_dpu_crtc_blend_setup(crtc);
 
 	_dpu_crtc_setup_cp_blocks(crtc);
-
-	/*
-	 * M2582: the DSPP colour blocks are programmed through the regDMA
-	 * engine; build the script here and let the encoder start it right
-	 * before the CTL flush.
-	 */
 
 	/*
 	 * PP_DONE irq is only used by command mode for now.
@@ -1453,13 +1426,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
 	else
 		topology.num_lm = 1;
 
-	/*
-	 * M2582: the sub-pixel renderer lives in the DSPP, so the block has to
-	 * be reserved even when no colour management property is set -- the
-	 * panel needs it for every composition, not just for CTM/gamma users.
-	 */
-	if (crtc_state->ctm || crtc_state->gamma_lut ||
-	    false || false)
+	if (crtc_state->ctm || crtc_state->gamma_lut)
 		topology.num_dspp = topology.num_lm;
 
 	return topology;

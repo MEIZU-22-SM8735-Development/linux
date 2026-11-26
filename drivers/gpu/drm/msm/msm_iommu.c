@@ -7,7 +7,6 @@
 #include <linux/adreno-smmu-priv.h>
 #include <linux/io-pgtable.h>
 #include <linux/kmemleak.h>
-#include <linux/meizu-m2582.h>
 #include "msm_drv.h"
 #include "msm_gpu_trace.h"
 #include "msm_mmu.h"
@@ -727,23 +726,13 @@ static void msm_iommu_map_direct_regions(struct msm_iommu *iommu,
 					 struct device *dev);
 
 /*
- * Round CA: @disp closes the splash-handover race window.
- *
- * The failure it defends against is timing-dependent: between
- * iommu_attach_device() (which drops the IOMMU_RESV_DIRECT splash mapping the
- * bootloader's still-running display master relies on) and the point where we
- * re-create that mapping, the splash region is unmapped, and a residual fetch
- * that lands in the gap faults the arm-smmu port and wedges every later DSI
- * command DMA (-110).  The round-BN fix re-created the mapping but left a gap:
- * msm_iommu_disp_new() returned from this function, ran to_msm_iommu(), and
- * set the fault handler before finally calling the remap.  Any early-boot
- * change that shifts probe timing (round BZ's tsens/qfprom) can move the race
- * across the win/lose line.
- *
- * So for the display path: install the fault handler *before* attach (so a
- * fault in the window is routed, not silently fatal) and re-map the direct
- * regions *immediately* after a successful attach, with nothing in between --
- * the gap is now zero instructions, not a function return plus two calls.
+ * @disp closes the splash-handover race.  iommu_attach_device() drops the
+ * IOMMU_RESV_DIRECT splash mapping the bootloader's still-running display
+ * master relies on; a residual fetch landing in that hole faults the arm-smmu
+ * port and wedges every later DSI command DMA.  For the display path, install
+ * the fault handler before attach (a fault in the window is routed, not fatal)
+ * and re-map the direct regions immediately after a successful attach, so the
+ * hole is zero instructions wide.
  */
 static struct msm_mmu *__msm_iommu_new(struct device *dev, unsigned long quirks,
 				       bool disp)
@@ -773,8 +762,8 @@ static struct msm_mmu *__msm_iommu_new(struct device *dev, unsigned long quirks,
 	mutex_init(&iommu->init_lock);
 
 	/*
-	 * Route splash-region faults before we attach, so the tiny window
-	 * between attach and remap below can never be silently fatal.
+	 * Route splash-region faults before we attach, so the window between
+	 * attach and remap below can never be silently fatal.
 	 */
 	if (disp)
 		iommu_set_fault_handler(domain, msm_disp_fault_handler, iommu);
@@ -787,9 +776,9 @@ static struct msm_mmu *__msm_iommu_new(struct device *dev, unsigned long quirks,
 	}
 
 	/*
-	 * No gap: re-create the identity mappings the instant page tables
-	 * exist (arm-smmu allocates them on first attach), before any other
-	 * code -- or a residual bootloader fetch -- can observe the hole.
+	 * Re-create the identity mappings the instant page tables exist
+	 * (arm-smmu allocates them on first attach), before a residual
+	 * bootloader fetch can observe the hole.
 	 */
 	if (disp)
 		msm_iommu_map_direct_regions(iommu, dev);
@@ -803,30 +792,19 @@ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 }
 
 /*
- * A bootloader that leaves its splash pipeline running hands the kernel a
- * live -- or stalled -- display master.  Those transactions target the
- * framebuffer the bootloader programmed, which DT describes as a
- * reserved-memory region with an iommu-addresses back-reference, i.e. an
- * IOMMU_RESV_DIRECT region for this device.
+ * A bootloader that leaves its splash pipeline running hands the kernel a live
+ * (or stalled) display master.  Its transactions target the framebuffer DT
+ * describes as a reserved-memory region with an iommu-addresses back-reference,
+ * i.e. an IOMMU_RESV_DIRECT region for this device.  The IOMMU core only
+ * installs direct mappings into a device's *default* domain; a display driver
+ * that allocates and attaches its own unmanaged domain drops them silently, so
+ * from attach on the splash region is unmapped and a residual bootloader fetch
+ * is fault-terminated, wedging the display AXI port on arm-smmu.
  *
- * The IOMMU core only installs direct mappings into a device's *default*
- * domain (iommu_create_device_direct_mappings() is reached solely from
- * __iommu_probe_device() and iommu_setup_default_domain()), and even there
- * it skips them unless the default domain translates.  A display driver
- * that allocates and attaches its own unmanaged domain therefore drops them
- * silently: from the moment we attach, the splash region is unmapped.  A
- * residual bootloader fetch is then fault-terminated rather than completed,
- * and on arm-smmu that leaves the display AXI port wedged -- every later
- * DSI command DMA times out and the panel never lights.
- *
- * Re-create the direct mappings in our own domain.  This must happen after
- * iommu_attach_device(): arm-smmu only allocates a domain's page tables
- * when the first device attaches to it, so an earlier iommu_map() would
- * return -ENODEV.
- *
- * A failure here is not fatal.  It leaves the pre-existing behaviour -- a
- * working display on the boots where the bootloader handed over cleanly --
- * so it is reported and probe continues.
+ * Re-create the mappings in our own domain, after iommu_attach_device():
+ * arm-smmu only allocates a domain's page tables on first attach.  A failure
+ * here is reported and probe continues: it leaves the pre-existing behaviour,
+ * which works when the bootloader handed over cleanly.
  */
 static void msm_iommu_map_direct_regions(struct msm_iommu *iommu,
 					 struct device *dev)
@@ -873,12 +851,7 @@ static void msm_iommu_map_direct_regions(struct msm_iommu *iommu,
 
 struct msm_mmu *msm_iommu_disp_new(struct device *dev, unsigned long quirks)
 {
-	/*
-	 * Round CA: the display fault handler and the direct-region remap are
-	 * now done inside __msm_iommu_new() -- the handler before attach, the
-	 * remap immediately after -- so there is no attach->remap gap for a
-	 * residual splash fetch to fault into.  See __msm_iommu_new().
-	 */
+	/* Handler before attach, direct-region remap right after it. */
 	return __msm_iommu_new(dev, quirks, true);
 }
 

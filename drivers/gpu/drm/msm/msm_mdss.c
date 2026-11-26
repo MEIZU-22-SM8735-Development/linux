@@ -11,7 +11,6 @@
 #include <linux/irqchip.h>
 #include <linux/irqdesc.h>
 #include <linux/irqchip/chained_irq.h>
-#include <linux/meizu-m2582.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -333,15 +332,13 @@ static int msm_mdss_reset(struct device *dev)
 	}
 
 	/* Reset clears stale UIDLE and SSPP system-cache state on SM8735. */
-	if (!m2582_feature_opt_in("noreset")) {
-		reset_control_assert(reset);
-		/*
-		 * Tests indicate that reset has to be held for some period of
-		 * time, make it one frame in a typical system
-		 */
-		msleep(20);
-		reset_control_deassert(reset);
-	}
+	reset_control_assert(reset);
+	/*
+	 * Tests indicate that reset has to be held for some period of
+	 * time, make it one frame in a typical system
+	 */
+	msleep(20);
+	reset_control_deassert(reset);
 
 	reset_control_put(reset);
 
@@ -382,9 +379,7 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 {
 	const struct msm_mdss_data *mdss_data;
 	struct msm_mdss *msm_mdss;
-	bool reset_on_resume = of_device_is_compatible(pdev->dev.of_node, "qcom,tuna-mdss") &&
-			       !m2582_feature_opt_out("mdsspm") &&
-			       !m2582_feature_opt_out("mdssresetresume");
+	bool reset_on_resume = of_device_is_compatible(pdev->dev.of_node, "qcom,tuna-mdss");
 	int ret;
 	int irq;
 
@@ -493,8 +488,7 @@ static int mdss_probe(struct platform_device *pdev)
 	struct msm_mdss *mdss;
 	bool is_mdp5 = of_device_is_compatible(pdev->dev.of_node, "qcom,mdss");
 	struct device *dev = &pdev->dev;
-	bool runtime_pm = of_device_is_compatible(dev->of_node, "qcom,tuna-mdss") &&
-			  !m2582_feature_opt_out("mdsspm");
+	bool runtime_pm = of_device_is_compatible(dev->of_node, "qcom,tuna-mdss");
 	int ret;
 
 	mdss = msm_mdss_init(pdev, is_mdp5);

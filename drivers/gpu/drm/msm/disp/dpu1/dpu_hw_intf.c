@@ -11,7 +11,6 @@
 #include "dpu_trace.h"
 
 #include <linux/iopoll.h>
-#include <linux/meizu-m2582.h>
 
 #include <drm/drm_managed.h>
 
@@ -487,21 +486,11 @@ static int dpu_hw_intf_enable_te(struct dpu_hw_intf *intf,
 	DPU_REG_WRITE(c, INTF_TEAR_TEAR_CHECK_EN, val);
 
 	/*
-	 * The ping-pong split block lives in the MDP top block, not in the
-	 * interface, hence the raw base offset.  The factory clears
-	 * PPB0/1_CONFIG and PPB0/1_CNTL from sde_hw_setup_pp_split() for a
-	 * single-interface panel; that this board is single-interface cannot be
-	 * established offline, and writing zero where the factory enables would
-	 * mis-route the two halves, so it stays opt-in.
-	 */
-
-	/*
-	 * The factory also sets the timestamp source from inside its tear-check
-	 * setup, i.e. on every command-mode enable (sde_hw_intf.c: it writes
-	 * BIT(0) | VSYNC_TS_SRC_EN = 0x21).  Mainline only writes this register
-	 * from the video timing path, so a command-mode interface keeps the
-	 * bootloader's 0x30 on this board -- BIT(4) set, BIT(0) clear.
-	 * "novendorts" reverts to that for A/B.
+	 * The factory sets the timestamp source from inside its tear-check setup,
+	 * i.e. on every command-mode enable (sde_hw_intf.c writes BIT(0) |
+	 * VSYNC_TS_SRC_EN = 0x21).  Mainline only writes this register from the
+	 * video timing path, so a command-mode interface would keep the
+	 * bootloader's 0x30 (BIT(4) set, BIT(0) clear).
 	 */
 	DPU_REG_WRITE(c, INTF_VSYNC_TIMESTAMP_CTRL,
 		      BIT(0) | INTF_VSYNC_TS_SRC_EN);

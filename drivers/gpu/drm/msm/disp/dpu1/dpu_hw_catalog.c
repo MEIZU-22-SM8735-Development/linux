@@ -108,25 +108,12 @@
 #define STRCAT(X, Y) (X Y)
 
 	/*
-	 * M2582: no 10-bit scanout.  The compositor picks the deepest format a
-	 * plane advertises, so on this board it renders into AR30
-	 * (a2r10g10b10) -- and what reaches the panel is that frame minus its
-	 * flat regions: the wallpaper and the panel background come out black
-	 * while client windows and text are correct, and window edges lose
-	 * their antialiasing.  The buffer itself is fine (read back with
-	 * drm_peekfb: the full gradient is there) and the same frame committed
-	 * as XRGB8888 by a bare DRM client is perfect, so the 10-bit scanout
-	 * path is what does not work.  The factory's panel is 8 bpc; 10-bit is
-	 * offered again only once the format is verified on the panel.
-	 */
-	/*
-	 * M2582: opaque formats only.  A compositor picks the first format it can
-	 * render into, and with an alpha-bearing one the scanout is blended by
-	 * the plane: KWin fills its buffer with the whole desktop -- drm_peekfb
-	 * reads back a full wallpaper -- while the panel stays black, because the
-	 * alpha left in opaque pixels is zero.  Only formats without an alpha
-	 * channel are offered until that blend path is verified; the factory's
-	 * panel is opaque and its plane list is built the same way.
+	 * M2582: no 10-bit scanout and no 32-bit alpha formats.  A compositor
+	 * picks the deepest format a plane advertises, and both of those scan out
+	 * broken while the buffer itself is fine (drm_peekfb reads the full
+	 * image): with AR30 the flat regions come out black, with an alpha-bearing
+	 * format the plane blends opaque pixels away and the panel stays black.
+	 * The factory's panel is 8 bpc and its plane list is built the same way.
 	 */
 static const uint32_t plane_formats[] = {
 	DRM_FORMAT_XRGB8888,
@@ -523,18 +510,11 @@ static const u32 tuna_nrt_pri_lvl[] = {
 static const u32 sm8650_rt_pri_lvl[] = {4, 4, 5, 5, 5, 5, 5, 6};
 
 /*
- * M2582: the factory's running DT carries
- * qcom,sde-vbif-qos-rt-remap = <4 4 5 5 5 5 6 6>, i.e. QoS level 6 maps to
- * hardware priority 6 where sm8650_rt_pri_lvl leaves it at 5.  Programmed per
- * (XIN, level) into VBIF_XINL_QOS_RP_REMAP_000 and the matching LVL register.
- */
-/*
- * Sixteen entries, not eight: the factory device tree's
- * qcom,sde-vbif-qos-rt-remap is <4 4 5 5 5 5 6 6 4 4 5 5 5 5 6 6> and its
- * qcom,sde-sspp-xin-id is <0 4 1 5 9 13 14>, so xins 9, 13 and 14 sit past the
- * eighth entry.  With only eight levels those xins kept whatever the bootloader
- * left in their remap slots, which is the one per-xin difference in the read
- * path that is not a QoS tuning value.
+ * The factory DT's qcom,sde-vbif-qos-rt-remap is <4 4 5 5 5 5 6 6 4 4 5 5 5 5
+ * 6 6>: QoS level 6 maps to hardware priority 6 (sm8650_rt_pri_lvl leaves it
+ * at 5), and sixteen entries are needed because its qcom,sde-sspp-xin-id
+ * <0 4 1 5 9 13 14> puts xins 9, 13 and 14 past the eighth entry.  With eight
+ * levels those xins kept whatever the bootloader had left in their slots.
  */
 static const u32 tuna_rt_pri_lvl[] = {
 	4, 4, 5, 5, 5, 5, 6, 6,

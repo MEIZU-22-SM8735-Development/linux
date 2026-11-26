@@ -4,7 +4,6 @@
  */
 
 #include <linux/delay.h>
-#include <linux/meizu-m2582.h>
 
 #include <drm/drm_managed.h>
 

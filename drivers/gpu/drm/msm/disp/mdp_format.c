@@ -7,7 +7,6 @@
 
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
-#include <linux/meizu-m2582.h>
 
 #include "msm_drv.h"
 #include "mdp_kms.h"
@@ -616,18 +615,6 @@ static const struct msm_format mdp_formats_ubwc[] = {
 		CHROMA_420, MSM_FORMAT_FLAG_DX,
 		MDP_TILE_HEIGHT_UBWC),
 };
-
-/* Meizu msm_drm.ko sde_format_map_tile: RGB tile input has no metadata. */
-#define M2582_RGB_TILE(fmt, alpha, e0, e1, e2, e3) { \
-	.pixel_format = DRM_FORMAT_ ## fmt, \
-	.fetch_type = MDP_PLANE_INTERLEAVED, \
-	.alpha_enable = alpha, \
-	.element = { e0, e1, e2, e3 }, \
-	.bpc_g_y = BPC8, .bpc_b_cb = BPC8, .bpc_r_cr = BPC8, .bpc_a = BPC8A, \
-	.chroma_sample = CHROMA_FULL, .unpack_count = 4, .bpp = 4, \
-	.fetch_mode = MDP_FETCH_UBWC, .flags = MSM_FORMAT_FLAG_UNPACK_TIGHT, \
-	.num_planes = 1, .tile_height = MDP_TILE_HEIGHT_UBWC, \
-}
 
 const struct msm_format *mdp_get_format(struct msm_kms *kms, uint32_t format,
 		uint64_t modifier)

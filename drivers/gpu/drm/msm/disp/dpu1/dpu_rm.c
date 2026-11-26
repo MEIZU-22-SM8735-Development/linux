@@ -5,7 +5,6 @@
  */
 
 #define pr_fmt(fmt)	"[drm:%s] " fmt, __func__
-#include <linux/meizu-m2582.h>
 #include "dpu_kms.h"
 #include "dpu_hw_lm.h"
 #include "dpu_hw_ctl.h"
@@ -796,7 +795,6 @@ static struct dpu_hw_sspp *dpu_rm_try_sspp(struct dpu_rm *rm,
 	struct dpu_hw_sspp *hw_sspp;
 	int i, slot;
 
-	/* Meizu's captured full-screen UBWC frame uses DMA4 left, DMA3 right. */
 	for (slot = 0; slot < ARRAY_SIZE(rm->hw_sspp); slot++) {
 		i = slot;
 		if (!rm->hw_sspp[i])

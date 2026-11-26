@@ -37,7 +37,6 @@
 #include "dpu_hw_vbif.h"
 #include "dpu_kms.h"
 #include "dpu_hw_dspp.h"
-#include <linux/meizu-m2582.h>
 #include "dpu_hw_reg_dma.h"
 #include "dpu_plane.h"
 #include "dpu_vbif.h"
@@ -294,9 +293,6 @@ static void dpu_debugfs_sspp_init(struct dpu_kms *dpu_kms, struct dentry *debugf
 	}
 }
 
-/* M2582 register poke probe; see the definition at the end of the file. */
-
-
 static int dpu_kms_debugfs_init(struct msm_kms *kms, struct drm_minor *minor)
 {
 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
@@ -318,7 +314,6 @@ static int dpu_kms_debugfs_init(struct msm_kms *kms, struct drm_minor *minor)
 	dpu_debugfs_vbif_init(dpu_kms, entry);
 	dpu_debugfs_core_irq_init(dpu_kms, entry);
 	dpu_debugfs_sspp_init(dpu_kms, entry);
-
 
 	return dpu_core_perf_debugfs_init(dpu_kms, entry);
 }
@@ -824,9 +819,11 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 
 	int primary_planes_idx = 0, cursor_planes_idx = 0, i, ret;
 	int max_crtc_count;
+
 	dev = dpu_kms->dev;
 	priv = dev->dev_private;
 	catalog = dpu_kms->catalog;
+
 	/*
 	 * Create encoder and query display drivers to create
 	 * bridges and connectors
@@ -1327,12 +1324,11 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		goto err_pm_put;
 	}
 
-		dpu_vbif_init_memtypes(dpu_kms);
+	dpu_vbif_init_memtypes(dpu_kms);
 
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 
 	return 0;
-
 err_pm_put:
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 error:
@@ -1578,7 +1574,6 @@ static const struct of_device_id dpu_dt_match[] = {
 	{}
 };
 MODULE_DEVICE_TABLE(of, dpu_dt_match);
-
 
 static struct platform_driver dpu_driver = {
 	.probe = dpu_dev_probe,

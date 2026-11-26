@@ -141,14 +141,13 @@ void msm_atomic_destroy_pending_timer(struct msm_pending_timer *timer)
 
 /*
  * drm_atomic_helper_wait_for_fences() has no timeout, so a fence that never
- * signals pins the commit thread for ever.  The GPU does that mid-boot on
- * this board (measured 2026-11-22).  Bound the wait and drop such a fence:
- * a torn frame instead of a lost boot.
+ * signals pins the commit thread forever.  This board's GPU does that
+ * mid-boot; bound the wait and drop such a fence: a torn frame instead of a
+ * lost boot.
  */
 #define MSM_FENCE_TIMEOUT_MS	1000
 
-static int msm_atomic_wait_for_fences(struct drm_device *dev,
-				      struct drm_atomic_commit *state)
+static int msm_atomic_wait_for_fences(struct drm_atomic_commit *state)
 {
 	struct drm_plane *plane;
 	struct drm_plane_state *new_plane_state;
@@ -178,7 +177,7 @@ int msm_atomic_commit(struct drm_device *dev, struct drm_atomic_commit *state,
 		      bool nonblock)
 {
 	if (!nonblock) {
-		int ret = msm_atomic_wait_for_fences(dev, state);
+		int ret = msm_atomic_wait_for_fences(state);
 
 		if (ret)
 			return ret;

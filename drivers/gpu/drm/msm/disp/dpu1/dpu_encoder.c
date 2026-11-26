@@ -11,7 +11,6 @@
 #include <linux/debugfs.h>
 #include <linux/kthread.h>
 #include <linux/seq_file.h>
-#include <linux/meizu-m2582.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_crtc.h>
@@ -218,7 +217,6 @@ struct dpu_encoder_virt {
 	/* DSC configuration */
 	struct drm_dsc_config *dsc;
 
-	/* dscstatic: retain the full-frame config between commits. */
 	bool dsc_config_valid;
 	struct drm_dsc_config dsc_last_config;
 };
@@ -2102,61 +2100,34 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 
 	/*
 	 * This panel's full-frame two-DSC path needs both topology bits: with
-	 * them DSC_CMN_MAIN_CNF is 0x83 and DSC_CFG 0x3001, while clearing them
-	 * leaves the half-panel shape (0x80 / 0x0001), which stopped the panel
-	 * scanning (about 4 fps versus 92).  The opt-out is m2582.disable=updsc;
-	 * m2582.features=mode1/mode2/mode3 isolates the individual bits.
+	 * them DSC_CMN_MAIN_CNF reads 0x83 and DSC_CFG 0x3001, while clearing
+	 * them leaves the half-panel shape (0x80 / 0x0001), which stops the
+	 * panel scanning (about 4 fps versus 92).
 	 */
-	if (!m2582_feature_opt_out("updsc")) {
-		if (num_dsc > 1)
-			dsc_common_mode |= DSC_MODE_SPLIT_PANEL;
-		if (dpu_encoder_use_dsc_merge(enc_master->parent))
-			dsc_common_mode |= DSC_MODE_MULTIPLEX;
-	}
-
-
-
+	if (num_dsc > 1)
+		dsc_common_mode |= DSC_MODE_SPLIT_PANEL;
+	if (dpu_encoder_use_dsc_merge(enc_master->parent))
+		dsc_common_mode |= DSC_MODE_MULTIPLEX;
 
 	/*
 	 * One slice per encoder: the factory reads DSC_CMN_MAIN_CNF's
 	 * slice_per_enc field as 1, and both encoders' ENC_DF_CTRL carry
 	 * initial_lines 3, which is what one active slice per encoder gives.
 	 */
-	if (!m2582_feature_opt_out("updsc")) {
-		num_active_ss = dsc->slice_count;
-		if (dsc_common_mode & DSC_MODE_MULTIPLEX)
-			num_active_ss = dsc->slice_count / 2;
-	} else {
-		num_active_ss = num_dsc ? dsc->slice_count / num_dsc : dsc->slice_count;
-	}
+	num_active_ss = dsc->slice_count;
+	if (dsc_common_mode & DSC_MODE_MULTIPLEX)
+		num_active_ss = dsc->slice_count / 2;
 	if (!num_active_ss)
 		num_active_ss = 1;
 
 	initial_lines = dpu_encoder_dsc_initial_line_calc(dsc, num_active_ss,
 							  dsc_common_mode);
 
-	/*
-	 * "dscswap": bind each encoder to the other ping-pong.  Only for the A/B:
-	 * if the damaged half follows the binding, the DSC->PPB mapping is the
-	 * problem and this is the wrong way round; if nothing changes, the
-	 * mapping is right and the fault is inside one encoder's output.
-	 */
 	for (i = 0; i < num_dsc; i++)
 		dpu_encoder_dsc_pipe_cfg(ctl, hw_dsc[i],
 					 hw_pp[i],
 					 dsc, dsc_common_mode, initial_lines,
 					 num_active_ss);
-
-	/*
-	 * "ppbfifo": size the ping-pong latency buffer to the factory's depth,
-	 * four lines of the mode (1200*4/num_dsc) split across the pipes.  In
-	 * command mode the interface consumes the compressed frame in bursts
-	 * while the mixer produces pixels steadily, and this FIFO absorbs the
-	 * difference; at reset it is zero deep.  Off by default because the
-	 * configuration measured working on this board (120.5 fps, no timeouts)
-	 * did not write it and inherited the bootloader's value.
-	 */
-
 }
 
 /**
@@ -2199,12 +2170,9 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 	}
 
 	/*
-	 * m2582.features=dscstatic: the factory's msm_drm.ko skips DSC
-	 * configuration when the connector ROI is unchanged; this mainline path
-	 * always uses a fixed full-frame ROI, so the cache isolates the DSC
-	 * write/flush cadence from the PPS contents and the topology.  A modeset,
-	 * runtime resume or hardware reset invalidates it, as does any change to
-	 * the model.
+	 * Reprogram DSC only when its configuration actually changed.  The
+	 * factory's msm_drm.ko does the same for an unchanged connector ROI; a
+	 * modeset, a runtime resume or a hardware reset invalidates the cache.
 	 */
 	if (dpu_enc->dsc) {
 		if (needs_hw_reset ||

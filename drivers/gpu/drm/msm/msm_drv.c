@@ -6,13 +6,9 @@
  */
 
 #include <linux/dma-mapping.h>
-#include <linux/delay.h>
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
-#include <linux/of_device.h>
-#include <linux/meizu-m2582.h>
-#include <linux/pm_runtime.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>

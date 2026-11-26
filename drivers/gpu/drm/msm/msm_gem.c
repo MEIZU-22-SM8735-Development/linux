@@ -5,7 +5,6 @@
  */
 
 #include <linux/dma-map-ops.h>
-#include <linux/dma-mapping.h>
 #include <linux/vmalloc.h>
 #include <linux/spinlock.h>
 #include <linux/shmem_fs.h>
@@ -128,51 +127,18 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
  * Let this be a cautionary tail of abstraction gone wrong.
  */
 
-static struct device *msm_gem_dma_device(struct msm_gem_object *msm_obj)
-{
-	struct device *display_dev = NULL;
-
-	return display_dev ? display_dev : msm_obj->base.dev->dev;
-}
-
 static void sync_for_device(struct msm_gem_object *msm_obj)
 {
-	struct device *dev = msm_gem_dma_device(msm_obj);
+	struct device *dev = msm_obj->base.dev->dev;
 
-	msm_obj->dma_dev = dev;
 	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
 }
 
 static void sync_for_cpu(struct msm_gem_object *msm_obj)
 {
-	struct device *dev = msm_obj->dma_dev;
-
-	if (!dev)
-		dev = msm_gem_dma_device(msm_obj);
+	struct device *dev = msm_obj->base.dev->dev;
 
 	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
-	msm_obj->dma_dev = NULL;
-}
-
-void msm_gem_sync_for_device(struct drm_gem_object *obj,
-				     struct device *dma_dev)
-{
-	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-
-	/*
-	 * Local WC GEM objects are dma-mapped when their pages are created.
-	 * Re-sync that existing mapping after the CPU producer has updated it;
-	 * imported dma-bufs own their attachment mapping and synchronization.
-	 */
-	if ((msm_obj->flags & MSM_BO_WC) && msm_obj->sgt && !obj->import_attach) {
-		/* Map, sync and unmap must use the same device and original SG count. */
-		if (!dma_dev)
-			dma_dev = msm_obj->dma_dev ?: obj->dev->dev;
-		else if (msm_obj->dma_dev)
-			dma_dev = msm_obj->dma_dev;
-		dma_sync_sgtable_for_device(dma_dev, msm_obj->sgt,
-					    DMA_BIDIRECTIONAL);
-	}
 }
 
 static void update_lru_active(struct drm_gem_object *obj)
@@ -409,6 +375,7 @@ out:
 	return ret;
 }
 
+
 static struct drm_gpuva *lookup_vma(struct drm_gem_object *obj,
 				    struct drm_gpuvm *vm)
 {
@@ -499,9 +466,6 @@ int msm_gem_prot(struct drm_gem_object *obj)
 
 	if (msm_obj->flags & MSM_BO_CACHED_COHERENT)
 		prot |= IOMMU_CACHE;
-
-	/* Diagnostic: force the scanout mapping cacheable to match the vendor's
-	 * dma-coherent display CB. Default off. */
 
 	return prot;
 }
@@ -733,15 +697,6 @@ int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
 	}
 	if (!pitch_align || pitch_align > U32_MAX)
 		return -EINVAL;
-	/*
-	 * M2582: the bootloader scans out its splash with YSTRIDE0 = 4800, i.e.
-	 * exactly width * 4 with no padding, and that picture is correct on this
-	 * panel.  The 32-pixel (128 B) alignment below turns 4800 into 4864 for
-	 * this mode, which makes the pitch a multiple of 256 B.  Keep the small
-	 * alignment under a feature flag so the two can be compared with nothing
-	 * else changed.
-	 */
-
 	ret = drm_mode_size_dumb(dev, args, pitch_align, 0);
 	if (ret)
 		return ret;

@@ -12,7 +12,6 @@
 #include "dpu_core_irq.h"
 #include "dpu_formats.h"
 #include "dpu_trace.h"
-#include <linux/meizu-m2582.h>
 #include "disp/msm_disp_snapshot.h"
 
 #include <drm/drm_managed.h>
@@ -250,45 +249,15 @@ static int _dpu_encoder_phys_cmd_wait_for_idle(
 	wait_info.timeout_ms = KICKOFF_TIMEOUT_MS;
 
 	/*
-	 * Ping-pong done paces the next kickoff.  An earlier reading of the
-	 * status register ("done is enabled but never raised") was wrong: the ISR
-	 * clears it, and the driver's own counter shows one done per ctl_start
-	 * (4433/4433 over 40 s, 2026-11-12).  The interrupt really was missing
-	 * while every resume left the MDSS core unreset; with mdssresetresume in
-	 * place the upstream path paces correctly, and rdptrwait is only a
-	 * fallback.
+	 * Ping-pong done paces the next kickoff.  This works because the MDSS
+	 * core is reset on every resume (msm_mdss.c); while it was left unreset
+	 * the done interrupt went missing and arming the next frame wedged the
+	 * engine (STATUS0 = CMD_MODE_ENGINE_BUSY | DMA_BUSY | MDP_BUSY).
 	 */
-	if (m2582_feature_opt_in("rdptrwait") &&
-		   phys_enc->irq[INTR_IDX_RDPTR]) {
-		/*
-		 * m2582.features=rdptrwait: pace on the interface's read-pointer
-		 * event instead of the ping-pong done one.
-		 *
-		 * Kept as a fallback.  While the core was left unreset across
-		 * resumes this was the only pacing that survived: arming the next
-		 * frame on a ping-pong done that never arrived wedged the engine
-		 * (STATUS0 = CMD_MODE_ENGINE_BUSY | DMA_BUSY | MDP_BUSY, then
-		 * every commit timed out).  It costs frame rate -- updates are
-		 * capped near the panel's own rate, 35.5 fps against 110.8 fps on
-		 * the ping-pong path, measured 2026-11-12.
-		 */
-		struct dpu_encoder_wait_info vb;
-
-		vb.wq = &cmd_enc->pending_vblank_wq;
-		vb.atomic_cnt = &cmd_enc->pending_vblank_cnt;
-		vb.timeout_ms = KICKOFF_TIMEOUT_MS;
-
-		atomic_add_unless(&cmd_enc->pending_vblank_cnt, 1,
-				  INT_MAX);
-		ret = dpu_encoder_helper_wait_for_irq(phys_enc,
-				phys_enc->irq[INTR_IDX_RDPTR],
-				dpu_encoder_phys_cmd_te_rd_ptr_irq, &vb);
-	} else {
-		ret = dpu_encoder_helper_wait_for_irq(phys_enc,
-				phys_enc->irq[INTR_IDX_PINGPONG],
-				dpu_encoder_phys_cmd_pp_tx_done_irq,
-				&wait_info);
-	}
+	ret = dpu_encoder_helper_wait_for_irq(phys_enc,
+			phys_enc->irq[INTR_IDX_PINGPONG],
+			dpu_encoder_phys_cmd_pp_tx_done_irq,
+			&wait_info);
 	if (ret == -ETIMEDOUT)
 		_dpu_encoder_phys_cmd_handle_ppdone_timeout(phys_enc);
 	else if (!ret)
@@ -476,26 +445,14 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 
 	/*
 	 * hw_vsync_mode selects the tear-check's sync source: the interface's TE
-	 * pulse (1) instead of the MDP's own vsync (0).  A command-mode panel has
-	 * no free-running scanout to hide a wrong source, the tear block latches
-	 * only while VSYNC_COUNTER_EN is clear, and with mode 0 the counters stop
-	 * advancing -- which leaves the CTL start unconsumed and the ping-pong
-	 * never reporting done.
-	 *
-	 * With these values INTF_TEAR_SYNC_CONFIG_VSYNC reads 0x0018003a:
-	 * BIT(19) counter enable, BIT(20) hw_vsync_mode, 0x3a = 58.  That is the
-	 * state this board was measured working in (120.5 fps, no timeouts).
-	 *
+	 * pulse (1) instead of the MDP's own vsync (0).  Here it is 1, not the
+	 * factory's 0: with 0 the counters stop advancing, which leaves the CTL
+	 * start unconsumed and the ping-pong never reporting done.  With these
+	 * values INTF_TEAR_SYNC_CONFIG_VSYNC reads 0x0018003a (BIT(19) counter
+	 * enable, BIT(20) hw_vsync_mode, 0x3a = 58); every other field matches the
+	 * vendor's sde_encoder_phys_cmd_tearcheck_config().
 	 */
 	tc_cfg.hw_vsync_mode = 1;
-	/*
-	 * 1, not the factory's 0: this board was measured working with the
-	 * counter running off the interface's TE pulse (INTF_TEAR_SYNC_CONFIG_VSYNC
-	 * = 0x0018003a), and with 0 the counters stop advancing, which leaves the
-	 * CTL start unconsumed and the ping-pong never reporting done.  Every
-	 * other field of this block matches the vendor's
-	 * sde_encoder_phys_cmd_tearcheck_config().
-	 */
 	/*
 	 * 32-bit field: this SoC's tear block latches 0xfffffff0 (read back on
 	 * this board), and the vendor picks 0xFFFFFFF0 whenever the TE path is
@@ -607,11 +564,9 @@ static void dpu_encoder_phys_cmd_enable_helper(
 
 	/*
 	 * The factory's enable sequence is connect_external_te(0) -> tearcheck
-	 * -> connect_external_te(1), so the gate is closed again by the time the
-	 * enable returns.  This driver used to leave that to the first
-	 * handle_post_kickoff(), which means a frame enabled after a disable --
-	 * disable_te() opens the gate -- would be the one frame in the session
-	 * that is not gated on the panel's TE.
+	 * -> connect_external_te(1), so the gate is closed again before enable
+	 * returns.  Leaving that to the first handle_post_kickoff() would let the
+	 * one frame enabled right after a disable run without TE gating.
 	 */
 	_dpu_encoder_phys_cmd_connect_te(phys_enc, true);
 
@@ -760,11 +715,10 @@ static void dpu_encoder_phys_cmd_prepare_for_kickoff(
 	}
 
 	/*
-	 * Upstream calls this before every kickoff; on this board it only clears
-	 * the autorefresh configuration, which nothing here sets, so it is a
-	 * no-op.  The factory's extra TE write-pointer re-anchor that was tried
-	 * here is gone: touching the tear check on every kickoff cost the panel
-	 * frames it used to show, including plain CPU-written buffers.
+	 * Upstream calls this before every kickoff; here it only clears the
+	 * autorefresh configuration, which nothing sets, so it is a no-op.  Do not
+	 * add the factory's TE write-pointer re-anchor: touching the tear check on
+	 * every kickoff makes the panel drop frames.
 	 */
 	dpu_encoder_phys_cmd_enable_te(phys_enc);
 
@@ -850,17 +804,11 @@ static int dpu_encoder_phys_cmd_wait_for_commit_done(
 
 	/*
 	 * M2582: wait for the start interrupt only while the start request is
-	 * still pending.
-	 *
-	 * Upstream waits when CTL_START reads back 0 (!is_started()), i.e. when
-	 * the request has *already* been consumed.  That is the normal case on
-	 * this core, so both the pre-flush and the post-flush call waited for an
-	 * interrupt that had already fired and each timed out after
-	 * KICKOFF_TIMEOUT_MS.  Measured (image arch-wait-1031): every commit cost
-	 * 452 ms inside msm_atomic_commit_tail -- prevwait=224 ms, postwait=227 ms
-	 * -- with the probe reporting started=0 ret=-22 for both.  That pins any
-	 * client to 2 fps while the panel scans at 121 Hz and the GPU draws this
-	 * mode at 5453 fps, which is what "the desktop is laggy" was.
+	 * still pending.  Upstream waits when CTL_START reads back 0
+	 * (!is_started()), i.e. when the request has *already* been consumed -- the
+	 * normal case on this core -- so both the pre-flush and the post-flush call
+	 * waited for an interrupt that had already fired and each timed out after
+	 * KICKOFF_TIMEOUT_MS, pinning every commit to ~2 fps.
 	 */
 	if (phys_enc->irq[INTR_IDX_CTL_START] &&
 	    phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl))

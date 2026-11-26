@@ -10,7 +10,6 @@
 #include "dpu_hw_mdss.h"
 #include "dpu_hw_util.h"
 
-#include <linux/meizu-m2582.h>
 
 /* using a file static variables for debugfs access */
 static u32 dpu_hw_util_log_mask = DPU_DBG_MASK_NONE;

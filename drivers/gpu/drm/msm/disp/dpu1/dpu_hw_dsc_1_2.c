@@ -12,7 +12,6 @@
 #include "dpu_hw_catalog.h"
 #include "dpu_hwio.h"
 #include "dpu_hw_mdss.h"
-#include <linux/meizu-m2582.h>
 #include "dpu_hw_dsc.h"
 
 #define DSC_CMN_MAIN_CNF           0x00
