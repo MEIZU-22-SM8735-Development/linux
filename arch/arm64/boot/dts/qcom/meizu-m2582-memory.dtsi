@@ -98,24 +98,19 @@
 			reg = <0x0 0x81d00000 0x0 0x200000>;
 			no-map;
 			/*
-			 * No hwlocks here, deliberately.  The lock lives in the
-			 * TCSR mutex block, and taking lock 3 there takes this
-			 * board down: with the vendor's own stride (0x1000, as
-			 * its device tree states) the AXI bus stalls; with the
-			 * 0x80 variant it resets in a loop.  SMEM itself is fine
-			 * -- the same boot with the mutex provider absent comes
-			 * up normally.  The cost is that heap allocation is not
-			 * serialised with the ADSP, which the smem driver now
-			 * says out loud at probe.
+			 * No hwlocks here, deliberately.  The lock lives in the TCSR mutex block,
+			 * and taking lock 3 there takes this board down: with the vendor's stride
+			 * (0x1000) the AXI bus stalls, with the 0x80 variant it resets in a loop,
+			 * while the same boot without the mutex provider comes up normally.  The
+			 * cost is that heap allocation is not serialised with the ADSP, which the
+			 * smem driver says out loud at probe.
 			 */
 
 			/*
-			 * Its own switch, separate from the rest of the ADSP:
-			 * reaching SMEM means taking the TCSR mutex, and the
-			 * TCSR block is the one this board has hung the AXI bus
-			 * on before (see the TCSRCC note in build_kernel.sh).
-			 * Keeping it separable is what lets a boot prove or
-			 * disprove that with one flash instead of a bisect.
+			 * Its own switch, separate from the rest of the ADSP: reaching SMEM means
+			 * taking the TCSR mutex, the block this board has hung the AXI bus on
+			 * before.  Keeping it separable lets one flash prove or disprove it
+			 * without a bisect.
 			 */
 			m2582,feature = "adsp-smem";
 		};
@@ -187,9 +182,16 @@
 			reg = <0x0 0x95700000 0x0 0x800000>;
 			no-map;
 		};
-		video-region@95f00000 {
+		video_mem: video-region@95f00000 {
 			reg = <0x0 0x95f00000 0x0 0x800000>;
 			no-map;
+		};
+		video_device_iova: video-device-iova {
+			/*
+			 * Fixed IOVAs for the three firmware MMIO pages: the DEVICE_REGION
+			 * window the VPU firmware is programmed with.
+			 */
+			iommu-addresses = <&iris 0x0 0xffade000 0x0 0x3000>;
 		};
 		cvp-region@96700000 {
 			reg = <0x0 0x96700000 0x0 0x700000>;

@@ -4,6 +4,7 @@
 #include <dt-bindings/clock/qcom,gpucc-tuna.h>
 #include <dt-bindings/clock/qcom,dispcc-tuna.h>
 #include <dt-bindings/clock/qcom,tcsrcc-sun.h>
+#include <dt-bindings/clock/qcom,videocc-tuna.h>
 #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
 #include <dt-bindings/clock/qcom,rpmh.h>
 #include <dt-bindings/gpio/gpio.h>
@@ -482,31 +483,18 @@
 		};
 
 		/*
-		 * The TCSR mutex block, whose locks are what makes SMEM readable by
-		 * more than one processor at a time -- the smem node below names one
-		 * of them.  The factory tree splits this into a bare "syscon" node
-		 * plus a qcom,tcsr-mutex node pointing at it, which is the vendor
-		 * kernel's idiom; the window is the same 0x1f40000/0x20000 that other
-		 * SoCs of this generation use, so the mainline form with reg is used
-		 * here.
+		 * The TCSR mutex block.  SMEM needs it: the smem node below names one of
+		 * its locks.  The factory tree splits this into a bare "syscon" node plus
+		 * a qcom,tcsr-mutex node; the window is the 0x1f40000/0x20000 other SoCs
+		 * of this generation use, so mainline's form with reg is used here.
 		 */
 		tcsr_mutex: hwlock@1f40000 {
 			/*
-			 * Never enabled: nothing may touch this block until what
-			 * makes it reachable is understood.  Measured, with SMEM
-			 * as the only consumer:
-			 *
-			 *   stride 0x1000 (the generic value, and the one the
-			 *   factory tree states through its syscon window
-			 *   <&tcsr_mutex_block 0x00 0x1000>) -> AXI bus stall,
-			 *   no USB, hard power cycle needed
-			 *   stride 0x80  (qcom,msm8226-tcsr-mutex) -> reset loop
-			 *   no provider   (SMEM alone)                -> boots
-			 *
-			 * So the layout is not the question; the block is simply
-			 * not reachable from this kernel the way it is from the
-			 * vendor's.  SMEM therefore runs without its hwlock for
-			 * now -- see meizu-m2582-memory.dtsi and the note in
+			 * Never enabled.  Measured with SMEM as the only consumer: the factory
+			 * stride 0x1000 stalls the AXI bus (no USB, hard power cycle needed), the
+			 * 0x80 variant reset-loops, and SMEM alone boots.  The block is simply not
+			 * reachable from this kernel the way it is from the vendor's, so SMEM runs
+			 * without its hwlock for now -- see meizu-m2582-memory.dtsi and the note in
 			 * drivers/soc/qcom/smem.c.
 			 */
 			compatible = "qcom,tcsr-mutex";
@@ -533,9 +521,8 @@
 			compatible = "qcom,smp2p";
 
 			/*
-			 * Its own switch, not "adsp": the on-device bisect hangs
-			 * on the full ADSP set even with the TCSR mutex left out,
-			 * so the pieces have to be separable to find out which.
+			 * Its own switch, separate from "adsp": the full ADSP set hangs, so the
+			 * pieces have to be separable to find which one.
 			 */
 			m2582,feature = "adsp-smp2p";
 
@@ -573,21 +560,12 @@
 		};
 
 		/*
-		 * The ADSP itself.  Address, interface identifier and the interrupt
-		 * map are the device's own runtime device tree (its node is
-		 * remoteproc-adsp@03000000, compatible "qcom,tuna-adsp-pas", with the
-		 * watchdog on PDC interrupt 6 and the other five on the SMP2P
-		 * slave-kernel entries 0, 2, 1, 3 and 7 in that order).
-		 *
-		 * Where the factory tree supplies the LPI CX and MX rails as
-		 * regulators (cx-supply/mx-supply, reg-names "cx"/"mx"), the board
-		 * file does the same; mainline's PAS driver calls the second one
-		 * "px".  There are no power domains here on purpose: the vendor's own
-		 * resource table for this SoC carries no proxy power domain names,
-		 * and its device tree votes the two ARC level rails instead.
-		 *
-		 * Disabled by default: the board enables it, and the firmware it
-		 * loads is not in the initramfs.
+		 * The ADSP.  Address, interface identifier and interrupts are the device's
+		 * own runtime tree (remoteproc-adsp@03000000, "qcom,tuna-adsp-pas":
+		 * watchdog on PDC 6, the rest on SMP2P entries 0, 2, 1, 3 and 7).  The
+		 * factory supplies the LPI CX and MX rails as cx/mx-supply, so the board
+		 * file does the same (PAS calls the second one "px"); no power domains,
+		 * the vendor resource table has none.  Disabled here; the board enables it.
 		 */
 		remoteproc_adsp: remoteproc@3000000 {
 			compatible = "qcom,tuna-adsp-pas";
@@ -876,17 +854,26 @@
 				reg = <0x138 0x2>;
 				bits = <0 9>;
 			};
+
+			/*
+			 * Video sku: the vendor reads this word and picks
+			 * tuna_data_v1 (lower binned frequencies and session
+			 * limits) when bit 29 is set.  efuse_data_tuna in
+			 * msm_video.ko: start 0x221C8114, mask 0x20000000,
+			 * shift 29.
+			 */
+			video_sku_version: video-sku-version@114 {
+				reg = <0x114 0x4>;
+			};
 		};
 
 		/*
-		 * TSENS: four controllers, 8 + 11 + 15 + 5 sensors. Addresses,
-		 * sensor counts and both interrupt lines are the phone's own
-		 * live device tree (its qcom,kgsl-3d0 node carries the gpu-0..5
-		 * zones that read tsens2 5..10). Note the vendor claims only the
-		 * generic "qcom,tsens-v2" compatible, with no calibration nvmem
-		 * cells: this revision reports deci-Celsius in the result
-		 * register, so it needs none. The upstream SoC file's sensor
-		 * counts are SM8750's and do not apply.
+		 * TSENS: four controllers, 8 + 11 + 15 + 5 sensors.  Addresses, counts and
+		 * both interrupt lines are the phone's live tree (its kgsl node carries the
+		 * gpu-0..5 zones reading tsens2 5..10).  The vendor claims only the generic
+		 * "qcom,tsens-v2" with no calibration cells: this revision reports
+		 * deci-Celsius in the result register, so it needs none.  The upstream SoC
+		 * file's sensor counts are SM8750's and do not apply.
 		 */
 		tsens0: thermal-sensor@c228000 {
 			compatible = "qcom,tsens-v2";
@@ -1033,20 +1020,12 @@
 		};
 
 		/*
-		 * The second GENI QUP wrapper. WRAP 2 is where this board's I2C
-		 * devices actually are -- see meizu-m2582-i2c.dtsi -- and it was
-		 * missing from this file entirely, so its children could not be
-		 * declared at all.
-		 *
-		 * The window, the two AHB clocks and the SE clock indices are each
-		 * confirmed twice: by the board's vendor device tree overlay
-		 * (qupv3_2 at 0x8c0000, clocks <&gcc 0x6d>, <&gcc 0x6e>, and
-		 * <&gcc 0x59..0x5f> for its serial engines) and by qcom,gcc-tuna.h,
-		 * where those indices are exactly GCC_QUPV3_WRAP_2_M_AHB_CLK,
-		 * GCC_QUPV3_WRAP_2_S_AHB_CLK and GCC_QUPV3_WRAP2_S0..S7_CLK.
-		 *
-		 * Its serial engines live in meizu-m2582-i2c.dtsi rather than here,
-		 * because which of them this board wires up is a board fact.
+		 * The second GENI QUP wrapper.  WRAP 2 is where this board's I2C devices
+		 * are -- see meizu-m2582-i2c.dtsi.  Window, the two AHB clocks and the SE
+		 * clock indices are confirmed by the board's vendor overlay (qupv3_2 at
+		 * 0x8c0000, clocks <&gcc 0x6d>, <&gcc 0x6e>, SEs 0x59..0x5f) and by
+		 * qcom,gcc-tuna.h, where they are GCC_QUPV3_WRAP_2_{M,S}_AHB_CLK and
+		 * GCC_QUPV3_WRAP2_S0..S7_CLK; the SEs themselves are board facts.
 		 */
 		qupv3_2: geniqup@8c0000 {
 			compatible = "qcom,geni-se-qup";
@@ -1061,41 +1040,12 @@
 		};
 
 		/*
-		 * GPI DMA for QUPV3 wrapper 1, the one the touchscreen's SPI bus
-		 * (SE4) belongs to.  It is not optional on this board: the serial
-		 * engines report FIFO_IF_DISABLE in GENI_IF_DISABLE_RO, so the
-		 * FIFO interface does not exist and every transfer has to go
-		 * through the GPI.  Without this node spi-geni warns
-		 * "FIFO mode disabled, but couldn't get DMA, fall back to FIFO
-		 * mode" and then times out on the first transfer -- measured, not
-		 * inferred.
-		 *
-		 * Every value is the phone's own, from its runtime device tree
-		 * (artifacts/meizu22/android-live-ON/live-fdt.dts:20570-20586,
-		 * gpi-dma@a00000): window 0xa00000+0x60000, twelve GPIIs, twelve
-		 * interrupts, iommu stream 0xb6, EE offset 0x10000.  Each of them
-		 * is also what sm8650.dtsi:2850-2874 carries for the same block --
-		 * and that is the point of the pair of sources: the vendor says
-		 * what this board uses, the sibling SoC says which mainline
-		 * compatible and property names express it.
-		 *
-		 * "qcom,sm6350-gpi-dma" is what supplies the 0x10000 EE offset
-		 * (gpi.c:2300, gpi.c:2193 subtracts it), and the vendor declares
-		 * exactly that value as qcom,gpi-ee-offset.
-		 *
-		 * The channel mask is the vendor's qcom,gpii-mask, not sm8650's:
-		 * it says which GPII instances this firmware lets the APPS EE use
-		 * (0x1e -- one through four), and its sibling qcom,static-gpii-mask
-		 * <1> is the GPII reserved for a static EE, which is why bit 0 is
-		 * clear here.  gpi_of_dma_xlate() picks the first free instance in
-		 * the mask, so a mask that omits the instance the firmware
-		 * reserved elsewhere costs a channel, not a register write.
-		 *
-		 * No feature gate and no status property: gpi_probe() ioremaps the
-		 * window, requests the interrupts and registers with dmaengine
-		 * without reading or writing a single register (gpi.c:2167-2290),
-		 * so an unused GPI DMA controller is inert, and both the
-		 * touchscreen now and the I2C buses later need the same provider.
+		 * GPI DMA for QUPV3 wrapper 1, the SPI bus of the touchscreen (SE4).  Not
+		 * optional: the SEs report FIFO_IF_DISABLE, so spi-geni needs the GPI;
+		 * without it the FIFO fallback times out on the first transfer.  Window,
+		 * GPIIs, interrupts, iommu stream and EE offset are the phone's own values
+		 * (gpi-dma@a00000); the offset comes from "qcom,sm6350-gpi-dma".  The
+		 * vendor's gpii-mask 0x1e leaves GPII0 to qcom,static-gpii-mask <1>.
 		 */
 		gpi_dma1: dma-controller@a00000 {
 			compatible = "qcom,sm8650-gpi-dma", "qcom,sm6350-gpi-dma";
@@ -1134,16 +1084,10 @@
 			ranges;
 
 			/*
-			 * The wrapper is the DMA master for its serial engines:
-			 * spi-geni maps its buffers with the *parent* device
-			 * (spi-geni-qcom.c:1103, spi->dma_map_dev = dev->parent),
-			 * so this is the stream id those mappings are made under,
-			 * and without it they would be raw physical addresses that
-			 * the GPI -- which reaches memory through its own stream id
-			 * above -- cannot follow.
-			 *
-			 * 0xa3 is the vendor's own value for this wrapper
-			 * (live-fdt.dts:20600) and sm8650.dtsi:2890's.
+			 * The wrapper is the DMA master for its serial engines: spi-geni maps its
+			 * buffers with the parent device, so this is the stream id those mappings
+			 * are made under, and the GPI -- reaching memory through its own stream id
+			 * -- can follow them.  0xa3 is the vendor's value for this wrapper.
 			 */
 			iommus = <&apps_smmu 0xa3 0>;
 			dma-coherent;
@@ -1185,27 +1129,13 @@
 			clock-names = "core_clk", "bus_aggr_clk", "iface_clk", "core_clk_unipro",
 				      "ref_clk", "tx_lane0_sync_clk", "rx_lane0_sync_clk", "rx_lane1_sync_clk";
 			/*
-			 * 100-403 MHz for core_clk and core_clk_unipro -- exactly what the
-			 * factory runtime FDT ships (0x5f5e100 / 0x18054ac0), and the
-			 * factory has no OPP table either.
-			 *
-			 * These two entries were once collapsed to a single 403 MHz so the
-			 * UFS core could not register a devfreq device.  That was a
-			 * workaround for a symptom: with a real range the scaling path read
-			 * device-tree properties every 60 ms, and those reads faulted
-			 * because the built-in FDT had been unflattened in place and
-			 * free_initmem() unmapped it.  The root cause is fixed (setup.c now
-			 * calls unflatten_and_copy_device_tree()), so the collapse only
-			 * pinned UFS at full speed and cost idle power.
-			 *
-			 * Scaling down is safe without an OPP table: freq_to_gear_speed()
-			 * reports "no change", so ufshcd_scale_gear() takes its legacy path
-			 * and drops the gear to clk_scaling.min_gear (HS-G1) whenever the
-			 * clock drops, keeping the pair consistent.
-			 *
-			 * Do not pin both ends low: with min == max == 100 MHz the initial
-			 * link start-up runs HS-G5 against a 100 MHz core clock and every
-			 * descriptor query fails with -EIO.
+			 * 100-403 MHz for core_clk and core_clk_unipro, exactly what the factory
+			 * runtime FDT ships; the factory has no OPP table either.  Scaling down is
+			 * safe without one: freq_to_gear_speed() reports "no change", so
+			 * ufshcd_scale_gear() takes its legacy path and drops the gear to HS-G1
+			 * with the clock.  Do not pin both ends low: min == max == 100 MHz
+			 * runs the initial link start-up at HS-G5 and every descriptor
+			 * query then fails with -EIO.
 			 */
 			freq-table-hz = <100000000 403000000>, <0 0>, <0 0>, <100000000 403000000>,
 					<0 0>, <0 0>, <0 0>, <0 0>;
@@ -1267,14 +1197,10 @@
 			reg-names = "freq-domain0", "freq-domain1", "freq-domain2", "freq-domain3";
 
 			/*
-			 * "xo" must be the divided 19.2 MHz clock, not RPMH_CXO_CLK
-			 * itself. The driver turns an LUT entry into a frequency as
-			 * xo_rate * lval / 1000, so feeding it the undivided 38.4 MHz
-			 * doubles every frequency it reports -- which is exactly what
-			 * happened: the hardware LUT tops out at 2016/2803/3206 MHz
-			 * for the three domains, matching the A720 silver, A720 gold
-			 * and X4 parts, but the driver announced 4032/5414/5913 MHz.
-			 * bi_tcxo below is the fixed divide-by-2 of RPMH_CXO_CLK;
+			 * "xo" must be the divided 19.2 MHz clock, not RPMH_CXO_CLK itself: the
+			 * driver computes xo_rate * lval / 1000, so 38.4 MHz doubles every reported
+			 * frequency (hardware LUT tops out at 2016/2803/3206 MHz, announced as
+			 * 4032/5414/5913).  bi_tcxo below is the fixed divide-by-2 of RPMH_CXO_CLK;
 			 * sm8650 and sm8750 name the same thing bi_tcxo_div2.
 			 */
 			clocks = <&bi_tcxo>, <&gcc GCC_GPLL0>;
@@ -1312,6 +1238,9 @@
 				operating-points-v2 = <&rpmhpd_opp_table>;
 				rpmhpd_opp_table: opp-table {
 					compatible = "operating-points-v2";
+					rpmhpd_opp_low_svs_d1: opp-56 {
+						opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
+					};
 					rpmhpd_opp_low: opp-64 { opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>; };
 					rpmhpd_opp_svs: opp-128 { opp-level = <RPMH_REGULATOR_LEVEL_SVS>; };
 					rpmhpd_opp_svs_l1: opp-192 { opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>; };
@@ -1499,9 +1428,9 @@
 		};
 
 		/*
-		 * AGGRE2 sits in a power-collapsed domain. Touching its registers
-		 * while that domain is down stalls the AXI bus, and nothing in
-		 * this bring-up DT consumes it yet, so it stays off.
+		 * AGGRE2 sits in a power-collapsed domain.  Touching its registers while
+		 * that domain is down stalls the AXI bus, and nothing in this tree
+		 * consumes it yet, so it stays off.
 		 */
 		aggre2_noc: interconnect@1700000 {
 			compatible = "qcom,tuna-aggre2-noc";
@@ -1538,6 +1467,127 @@
 			reg = <0 0x320c0000 0 0xe080>;
 			#interconnect-cells = <2>;
 			qcom,bcm-voters = <&apps_bcm_voter>;
+		};
+
+		/*
+		 * Video clock controller.  Its two GDSCs (mvs0c, mvs0) are what
+		 * the iris node below powers up; the GCC video AHB clock that
+		 * gates access to the register block is enabled by this driver.
+		 */
+		videocc: clock-controller@aaf0000 {
+			compatible = "qcom,tuna-videocc";
+			reg = <0 0x0aaf0000 0 0x10000>;
+			m2582,feature = "video";
+			clocks = <&bi_tcxo>, <&bi_tcxo_ao>, <&sleep_clk>,
+				 <&gcc GCC_VIDEO_AHB_CLK>;
+			clock-names = "bi_tcxo", "bi_tcxo_ao", "sleep_clk", "iface";
+			power-domains = <&rpmhpd RPMHPD_MMCX>, <&rpmhpd RPMHPD_MXC>;
+			required-opps = <&rpmhpd_opp_low>, <&rpmhpd_opp_low>;
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+			#power-domain-cells = <1>;
+		};
+
+		/*
+		 * Iris video accelerator: the vendor platform data reports
+		 * VPU_VERSION_IRIS33_2P, i.e. an Iris3 VPU with two VPP pipes
+		 * driven by vpu30_2v firmware (PROD_IRIS3_2P) -- not the
+		 * four-pipe VPU35 of SM8750.  The OPP rates are the vendor's own
+		 * sku0 table; the fixed /3 divider below this clock makes the
+		 * framework program the source at three times these values.
+		 */
+		iris: video-codec@aa00000 {
+			compatible = "qcom,tuna-iris";
+			reg = <0 0x0aa00000 0 0xf0000>;
+			m2582,feature = "video";
+			interrupts = <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
+
+			clocks = <&gcc GCC_VIDEO_AXI0_CLK>,
+				 <&videocc VIDEO_CC_MVS0C_CLK>,
+				 <&videocc VIDEO_CC_MVS0_CLK>;
+			clock-names = "iface", "core", "vcodec0_core";
+
+			dma-coherent;
+			iommus = <&apps_smmu 0x1940 0>,
+				 <&apps_smmu 0x1947 0>;
+
+			interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+					 &config_noc SLAVE_VENUS_CFG QCOM_ICC_TAG_ALWAYS>,
+					<&mmss_noc MASTER_VIDEO_MVP QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+			interconnect-names = "cpu-cfg", "video-mem";
+
+			memory-region = <&video_mem>, <&video_device_iova>;
+			operating-points-v2 = <&iris_opp_table>;
+
+			power-domains = <&videocc VIDEO_CC_MVS0C_GDSC>,
+					<&videocc VIDEO_CC_MVS0_GDSC>,
+					<&rpmhpd RPMHPD_MXC>,
+					<&rpmhpd RPMHPD_MMCX>;
+			power-domain-names = "venus", "vcodec0", "mxc", "mmcx";
+
+			/*
+			 * Matches the vendor's reset order: AXI, XO, MVS0C and
+			 * MVS0.  The XO reset is the controller reset the IRIS33
+			 * power-off sequence assert/deasserts; it is not part of
+			 * the bulk clock reset list.
+			 */
+			resets = <&gcc GCC_VIDEO_AXI0_CLK_ARES>,
+				 <&videocc VIDEO_CC_XO_CLK_ARES>,
+				 <&videocc VIDEO_CC_MVS0C_CLK_ARES>,
+				 <&videocc VIDEO_CC_MVS0_CLK_ARES>;
+			reset-names = "bus0", "xo", "core", "vcodec0_core";
+
+			nvmem-cells = <&video_sku_version>;
+			nvmem-cell-names = "video-sku-version";
+
+			/*
+			 * Vendor frequency table (sku0).  The rates are the core
+			 * frequencies; the fixed /3 divider between this clock
+			 * and video_cc_mvs0_clk_src makes the clock framework
+			 * program the source at three times these values, which
+			 * is exactly what the vendor does with its
+			 * MSM_VIDC_CLOCK_SOURCE_SCALING_RATIO of 3.
+			 */
+			iris_opp_table: opp-table {
+				compatible = "operating-points-v2";
+
+				opp-192000000 {
+					opp-hz = /bits/ 64 <192000000>;
+					required-opps = <&rpmhpd_opp_low_svs_d1>,
+							<&rpmhpd_opp_low_svs_d1>;
+				};
+
+				opp-240000000 {
+					opp-hz = /bits/ 64 <240000000>;
+					required-opps = <&rpmhpd_opp_low>,
+							<&rpmhpd_opp_low>;
+				};
+
+				opp-338000000 {
+					opp-hz = /bits/ 64 <338000000>;
+					required-opps = <&rpmhpd_opp_svs>,
+							<&rpmhpd_opp_svs>;
+				};
+
+				opp-366000000 {
+					opp-hz = /bits/ 64 <366000000>;
+					required-opps = <&rpmhpd_opp_svs_l1>,
+							<&rpmhpd_opp_svs_l1>;
+				};
+
+				opp-444000000 {
+					opp-hz = /bits/ 64 <444000000>;
+					required-opps = <&rpmhpd_opp_nom>,
+							<&rpmhpd_opp_nom>;
+				};
+
+				opp-533333333 {
+					opp-hz = /bits/ 64 <533333333>;
+					required-opps = <&rpmhpd_opp_turbo>,
+							<&rpmhpd_opp_turbo>;
+				};
+			};
 		};
 	};
 

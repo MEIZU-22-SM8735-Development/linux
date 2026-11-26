@@ -5,6 +5,7 @@
 
 #include <linux/iopoll.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset.h>
 
 #include "iris_core.h"
@@ -19,6 +20,8 @@
 #define CTRL_STATUS				(CPU_CS_BASE_OFFS + 0x4C)
 
 #define CTRL_INIT_IDLE_MSG_BMSK			0x40000000
+/* CTRL_STATUS bits, from the vendor's hfi_ctrl_status_type */
+#define CTRL_STATUS_READY			BIT(0)
 #define CTRL_ERROR_STATUS__M			0xfe
 #define CTRL_STATUS_PC_READY			0x100
 
@@ -30,6 +33,19 @@
 #define SFR_ADDR				(CPU_CS_BASE_OFFS + 0x5C)
 #define UC_REGION_ADDR				(CPU_CS_BASE_OFFS + 0x64)
 #define UC_REGION_SIZE				(CPU_CS_BASE_OFFS + 0x68)
+#define MMAP_ADDR				(CPU_CS_BASE_OFFS + 0x60)
+
+/*
+ * The wrapper reports whether the video hardware currently holds power in
+ * WRAPPER_CORE_POWER_STATUS bit 1.  The vendor's iris33 sequences use it to
+ * skip the idle handshakes when the firmware already collapsed the hardware.
+ */
+bool iris_vpu_hw_power_collapsed(struct iris_core *core)
+{
+	u32 value = readl(core->reg_base + WRAPPER_CORE_POWER_STATUS);
+
+	return !(value & CORE_POWER_STATUS_ON);
+}
 
 static void iris_vpu_interrupt_init(struct iris_core *core)
 {
@@ -43,8 +59,10 @@ static void iris_vpu_interrupt_init(struct iris_core *core)
 
 static void iris_vpu_setup_ucregion_memory_map(struct iris_core *core)
 {
+	const struct iris_platform_data *pd = core->iris_platform_data;
+	const struct vpu_ops *vpu_ops = pd->vpu_ops;
 	u32 queue_size, value;
-	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+	u32 i;
 
 	/* Iris hardware requires 4K queue alignment */
 	queue_size = ALIGN(sizeof(struct iris_hfi_queue_table_header) +
@@ -62,17 +80,93 @@ static void iris_vpu_setup_ucregion_memory_map(struct iris_core *core)
 
 	writel(QTBL_ENABLE, core->reg_base + QTBL_INFO);
 
+	/*
+	 * No HFI mmap buffer is allocated. The fixed firmware MMIO windows
+	 * are mapped at probe and described by DEVICE_REGION_ADDR/SIZE below.
+	 */
+	writel(0x0, core->reg_base + MMAP_ADDR);
+
 	if (core->sfr_daddr) {
 		value = (u32)core->sfr_daddr + core->iris_firmware_data->core_arch;
 		writel(value, core->reg_base + SFR_ADDR);
+	}
+
+	/*
+	 * The firmware reaches the AON registers, the protocol fence block and
+	 * the qtimer through device addresses.  Program the union of the
+	 * platform's device regions, as the vendor does before CTRL_INIT.
+	 */
+	if (pd->dev_region_tbl && pd->dev_region_tbl_size) {
+		u32 min_dev = U32_MAX, max_dev = 0;
+
+		for (i = 0; i < pd->dev_region_tbl_size; i++) {
+			min_dev = min(min_dev, pd->dev_region_tbl[i].dev);
+			max_dev = max(max_dev, pd->dev_region_tbl[i].dev +
+					     pd->dev_region_tbl[i].size);
+		}
+
+		if (max_dev) {
+			writel(min_dev, core->reg_base + DEVICE_REGION_ADDR);
+			writel(max_dev - min_dev, core->reg_base + DEVICE_REGION_SIZE);
+		}
 	}
 
 	if (vpu_ops->program_bootup_registers)
 		vpu_ops->program_bootup_registers(core);
 }
 
+/*
+ * Dump what the firmware and the interconnect left behind on a system error:
+ * the SFR buffer carries the firmware's failure reason, and the NoC error
+ * logger names the offending master and address.  The logger lives in the MVS0
+ * domain, so it can only be read while the hardware holds power; both are
+ * read-only and cleared afterwards.
+ */
+void iris_vpu_dump_fw_error(struct iris_core *core)
+{
+	static const u32 noc_regs[] = {
+		NOC_ERL_MAINCTL,
+		NOC_ERL_ERRLOG0_LOW, NOC_ERL_ERRLOG0_HIGH,
+		NOC_ERL_ERRLOG1_LOW, NOC_ERL_ERRLOG1_HIGH,
+		NOC_ERL_ERRLOG2_LOW, NOC_ERL_ERRLOG2_HIGH,
+		NOC_ERL_ERRLOG3_LOW, NOC_ERL_ERRLOG3_HIGH,
+	};
+	const u32 *sfr;
+	u32 i, val;
+
+	/*
+	 * Only while the hardware holds power: a late system error can arrive
+	 * after the recovery powered the controller down.  core->state is not a
+	 * substitute, since the watchdog marks the core IRIS_CORE_ERROR before
+	 * this runs, with the hardware still powered.
+	 */
+	if (!READ_ONCE(core->hw_powered))
+		return;
+
+	if (core->sfr_vaddr) {
+		sfr = core->sfr_vaddr;
+		dev_err(core->dev, "SFR: %*phN\n", 64, sfr);
+	}
+
+	if (!core->iris_platform_data->power_ctrl_handshake)
+		return;
+
+	if (iris_vpu_hw_power_collapsed(core)) {
+		dev_err(core->dev, "video hardware is powered down, NoC error log unavailable\n");
+		return;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(noc_regs); i++) {
+		val = readl(core->reg_base + noc_regs[i]);
+		dev_err(core->dev, "NOC ERL %#07x = %#010x\n", noc_regs[i], val);
+	}
+
+	writel(NOC_ERL_ERRCLR_CLEAR, core->reg_base + NOC_ERL_ERRCLR);
+}
+
 int iris_vpu_boot_firmware(struct iris_core *core)
 {
+	u32 err_mask = core->iris_platform_data->ctrl_status_err_mask;
 	u32 ctrl_init = BIT(0), ctrl_status = 0, count = 0, max_tries = 1000;
 
 	iris_vpu_setup_ucregion_memory_map(core);
@@ -80,11 +174,34 @@ int iris_vpu_boot_firmware(struct iris_core *core)
 	writel(ctrl_init, core->reg_base + CTRL_INIT);
 	writel(0x1, core->reg_base + CPU_CS_SCIACMDARG3);
 
-	while (!ctrl_status && count < max_tries) {
+	/*
+	 * Wait for the firmware to report that it booted.  The status register
+	 * carries the error bits in the same word, so a non-zero read is not a
+	 * success: the vendor's __boot_firmware_iris33() fails on any of the
+	 * error bits and only accepts CTRL_STATUS_READY.  Platforms that do not
+	 * describe their error bits keep the original "any non-zero status"
+	 * behaviour.
+	 */
+	while (count < max_tries) {
 		ctrl_status = readl(core->reg_base + CTRL_STATUS);
-		if ((ctrl_status & CTRL_ERROR_STATUS__M) == 0x4) {
-			dev_err(core->dev, "invalid setting for uc_region\n");
-			break;
+
+		if (!err_mask) {
+			if ((ctrl_status & CTRL_ERROR_STATUS__M) == 0x4) {
+				dev_err(core->dev, "invalid setting for uc_region\n");
+				break;
+			}
+
+			if (ctrl_status)
+				break;
+		} else {
+			if (ctrl_status & err_mask) {
+				dev_err(core->dev, "firmware boot failed, ctrl status %#x\n",
+					ctrl_status);
+				return -EINVAL;
+			}
+
+			if (ctrl_status & CTRL_STATUS_READY)
+				break;
 		}
 
 		usleep_range(50, 100);
@@ -92,7 +209,8 @@ int iris_vpu_boot_firmware(struct iris_core *core)
 	}
 
 	if (count >= max_tries) {
-		dev_err(core->dev, "error booting up iris firmware\n");
+		dev_err(core->dev, "error booting up iris firmware, ctrl status %#x\n",
+			ctrl_status);
 		return -ETIME;
 	}
 
@@ -222,8 +340,23 @@ disable_power:
 
 void iris_vpu_power_off_hw(struct iris_core *core)
 {
-	dev_pm_genpd_set_hwmode(core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN], false);
-	iris_disable_power_domains(core, core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN]);
+	struct device *hw_pd = core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN];
+	int ret;
+
+	/*
+	 * Always clear the hardware power-control mode, even when the hardware
+	 * already collapsed: leaving the trigger armed against a powered-off
+	 * domain is the unstable configuration described on video_cc_mvs0_gdsc.
+	 * The GDSC_ON poll inside gdsc_set_hwmode() then cannot complete and this
+	 * returns -ETIMEDOUT, which is expected and self-healing: the next
+	 * power-up takes the domain back to software control while powered.
+	 */
+	ret = dev_pm_genpd_set_hwmode(hw_pd, false);
+	if (ret && ret != -ETIMEDOUT)
+		dev_err(core->dev, "failed to clear the vcodec GDSC hardware mode: %d\n",
+			ret);
+
+	iris_disable_power_domains(core, hw_pd);
 	iris_disable_unprepare_clock(core, IRIS_BSE_HW_CLK);
 	iris_disable_unprepare_clock(core, IRIS_HW_AHB_CLK);
 	iris_disable_unprepare_clock(core, IRIS_HW_CLK);
@@ -231,10 +364,18 @@ void iris_vpu_power_off_hw(struct iris_core *core)
 
 void iris_vpu_power_off(struct iris_core *core)
 {
-	iris_opp_set_rate(core->dev, 0);
+	WRITE_ONCE(core->hw_powered, false);
 	core->iris_platform_data->vpu_ops->power_off_hw(core);
 	core->iris_platform_data->vpu_ops->power_off_controller(core);
 	iris_unset_icc_bw(core);
+
+	/*
+	 * Drop the rail vote last: the vendor performs no rail/corner vote
+	 * before its register teardown, and doing it first would move
+	 * MMCX/MXC down while the VPU is still clocked and the display still
+	 * holds those rails.
+	 */
+	iris_opp_set_rate(core->dev, 0);
 
 	if (!iris_vpu_watchdog(core, core->intr_status))
 		disable_irq_nosync(core->irq);
@@ -242,14 +383,34 @@ void iris_vpu_power_off(struct iris_core *core)
 
 int iris_vpu_power_on_controller(struct iris_core *core)
 {
-	u32 rst_tbl_size = core->iris_platform_data->clk_rst_tbl_size;
+	const struct iris_platform_data *pd = core->iris_platform_data;
+	u32 rst_tbl_size = pd->clk_rst_tbl_size;
+	u32 off_rst_tbl_size = pd->power_off_rst_tbl_size;
 	int ret;
 
 	ret = iris_enable_power_domains(core, core->pmdomain_tbl->pd_devs[IRIS_CTRL_POWER_DOMAIN]);
 	if (ret)
 		return ret;
 
-	ret = reset_control_bulk_reset(rst_tbl_size, core->resets);
+	/* Never start with the MVS0 core held in reset. */
+	if (off_rst_tbl_size) {
+		ret = reset_control_bulk_deassert(off_rst_tbl_size, core->power_off_resets);
+		if (ret)
+			goto err_disable_power;
+	}
+
+	if (pd->reset_hold_us && rst_tbl_size) {
+		/*
+		 * The vendor asserts AXI and MVS0C, waits ~1 ms and only then
+		 * deasserts them; a back-to-back reset pulse is too short for
+		 * the controller to latch it.
+		 */
+		reset_control_bulk_assert(rst_tbl_size, core->resets);
+		usleep_range(pd->reset_hold_us, pd->reset_hold_us + 100);
+		ret = reset_control_bulk_deassert(rst_tbl_size, core->resets);
+	} else {
+		ret = reset_control_bulk_reset(rst_tbl_size, core->resets);
+	}
 	if (ret)
 		goto err_disable_power;
 
@@ -277,13 +438,103 @@ err_disable_power:
 	return ret;
 }
 
-int iris_vpu_power_on_hw(struct iris_core *core)
+/*
+ * Put the VPU wrapper in software power-control mode (the write half of the
+ * vendor's __switch_gdsc_mode_iris33()).  The vendor writes the register and
+ * moves on here, so the status is checked separately once the clocks run.
+ */
+void iris_vpu_set_power_ctrl_sw(struct iris_core *core)
 {
+	writel(0x0, core->reg_base + WRAPPER_CORE_POWER_CONTROL);
+}
+
+/* Best-effort check that the wrapper sees the video hardware powered. */
+static void iris_vpu_check_power_ctrl(struct iris_core *core)
+{
+	u32 val = readl(core->reg_base + WRAPPER_CORE_POWER_STATUS);
+
+	if (!(val & CORE_POWER_STATUS_ON))
+		dev_warn(core->dev, "video hardware did not report powered\n");
+}
+
+/*
+ * Take the vcodec GDSC back into software control: the domain keeps the mode of
+ * the previous session, and while the hardware owns the power request the
+ * wrapper handshake can never complete.  Only valid once the domain is powered,
+ * because gdsc_set_hwmode() polls GDSC_ON.
+ */
+static int iris_vpu_gdsc_sw_ctrl(struct iris_core *core)
+{
+	struct device *pd_dev = core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN];
 	int ret;
 
-	ret = iris_enable_power_domains(core, core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN]);
+	ret = dev_pm_genpd_set_hwmode(pd_dev, false);
+	if (ret)
+		dev_err(core->dev, "failed to take the vcodec GDSC back to software control: %d\n",
+			ret);
+
+	return ret;
+}
+
+int iris_vpu_power_on_hw(struct iris_core *core)
+{
+	const struct iris_platform_data *pd = core->iris_platform_data;
+	struct device *hw_pd = core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN];
+	bool was_powered;
+	int ret;
+
+	/*
+	 * The vendor clears the wrapper power-control register before the
+	 * vcodec GDSC is turned on, so the hardware does not start its own
+	 * power-down sequence while the domain comes up.
+	 */
+	if (pd->power_ctrl_handshake)
+		iris_vpu_set_power_ctrl_sw(core);
+
+	/*
+	 * Sample the wrapper *before* the domain is enabled: afterwards it
+	 * reports "powered" no matter what the previous session left behind.
+	 * The wrapper lives in the controller domain, which is already up.
+	 */
+	was_powered = pd->power_ctrl_handshake && !iris_vpu_hw_power_collapsed(core);
+
+	ret = iris_enable_power_domains(core, hw_pd);
 	if (ret)
 		return ret;
+
+	/*
+	 * Only now that the domain is powered: gdsc_set_hwmode() polls GDSC_ON and
+	 * genpd commits its hw_mode cache only when that succeeds.  A swallowed
+	 * timeout would leave the cache saying "HW mode", and the later hand-over
+	 * to the firmware (iris_vpu_set_hwmode()) would then be skipped.
+	 */
+	if (pd->power_ctrl_handshake) {
+		ret = iris_vpu_gdsc_sw_ctrl(core);
+		if (ret)
+			goto err_disable_power;
+	}
+
+	/*
+	 * The vendor recovers from an interrupted session by power cycling the
+	 * vcodec domain (gdsc_off/gdsc_on in its CORE_ERROR path): a domain still
+	 * holding power carries the previous firmware's state.  Drop and re-take
+	 * the reference so it really powers down in between.
+	 */
+	if (was_powered) {
+		dev_dbg(core->dev, "video hardware was left powered, power cycling it\n");
+		pm_runtime_put_sync(hw_pd);
+		ret = iris_enable_power_domains(core, hw_pd);
+		/*
+		 * The put above already released the reference this function
+		 * took: returning directly is deliberate, falling into
+		 * err_disable_power would put it a second time.
+		 */
+		if (ret)
+			return ret;
+	}
+
+	if (pd->power_ctrl_handshake)
+		iris_vpu_set_power_ctrl_sw(core);
 
 	ret = iris_prepare_enable_clock(core, IRIS_HW_CLK);
 	if (ret)
@@ -296,6 +547,10 @@ int iris_vpu_power_on_hw(struct iris_core *core)
 	ret = iris_prepare_enable_clock(core, IRIS_BSE_HW_CLK);
 	if (ret && ret != -ENOENT)
 		goto err_disable_hw_ahb_clock;
+
+	/* Diagnostic only: a warning, not a reason to fail the power-up. */
+	if (pd->power_ctrl_handshake)
+		iris_vpu_check_power_ctrl(core);
 
 	return 0;
 
@@ -311,7 +566,22 @@ err_disable_power:
 
 int iris_vpu_set_hwmode(struct iris_core *core)
 {
-	return dev_pm_genpd_set_hwmode(core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN], true);
+	struct device *hw_pd = core->pmdomain_tbl->pd_devs[IRIS_HW_POWER_DOMAIN];
+	u32 value;
+	int ret;
+
+	ret = dev_pm_genpd_set_hwmode(hw_pd, true);
+	if (ret || !core->iris_platform_data->power_ctrl_handshake)
+		return ret;
+
+	/* IRIS33-2P also has a power request in the VPU wrapper. */
+	writel(CORE_POWER_CTRL_HW, core->reg_base + WRAPPER_CORE_POWER_CONTROL);
+	ret = readl_poll_timeout(core->reg_base + WRAPPER_CORE_POWER_STATUS,
+				 value, !(value & CORE_POWER_STATUS_ON), 200, 2000);
+	if (ret)
+		dev_warn(core->dev, "video wrapper handoff timed out (status %#x)\n", value);
+
+	return 0;
 }
 
 int iris_vpu_switch_to_hwmode(struct iris_core *core)
@@ -463,7 +733,7 @@ u64 iris_vpu3x_vpu4x_calculate_frequency(struct iris_inst *inst, size_t data_siz
 
 int iris_vpu_power_on(struct iris_core *core)
 {
-	u32 freq;
+	u64 freq;
 	int ret;
 
 	ret = iris_set_icc_bw(core, INT_MAX);
@@ -476,23 +746,45 @@ int iris_vpu_power_on(struct iris_core *core)
 
 	ret = core->iris_platform_data->vpu_ops->power_on_hw(core);
 	if (ret)
-		goto err_power_off_ctrl;
+		goto err_power_off_controller;
 
-	freq = core->power.clk_freq ? core->power.clk_freq :
-				      (u32)ULONG_MAX;
+	freq = core->power.clk_freq ? core->power.clk_freq : U32_MAX;
 
-	iris_opp_set_rate(core->dev, freq);
+	/*
+	 * Warn instead of ignoring: on platforms whose clock source cannot be
+	 * reprogrammed before the hardware clock runs, a failure here leaves the
+	 * VPU at the wrong frequency while everything else looks healthy.
+	 */
+	ret = iris_opp_set_rate(core->dev, (unsigned long)freq);
+	if (ret)
+		dev_warn(core->dev, "failed to set the video clock rate: %d\n", ret);
 
 	iris_vpu_set_preset_registers(core);
 
 	iris_vpu_interrupt_init(core);
 	core->intr_status = 0;
 	enable_irq(core->irq);
+	WRITE_ONCE(core->hw_powered, true);
 
 	return 0;
 
-err_power_off_ctrl:
-	core->iris_platform_data->vpu_ops->power_off_controller(core);
+err_power_off_controller:
+	/*
+	 * Undo exactly what power_on_controller() enabled.  On IRIS33 that is
+	 * only the clocks and the controller power domain: the vendor's full
+	 * controller power-off drives the video NoC handshake, which must not be
+	 * touched when the hardware was never brought up.  Other platforms keep
+	 * calling power_off_controller(), the only place that releases the
+	 * pm_runtime reference taken by iris_vpu_power_on_controller().
+	 */
+	if (core->iris_platform_data->power_ctrl_handshake) {
+		iris_disable_unprepare_clock(core, IRIS_CTRL_CLK);
+		iris_disable_unprepare_clock(core, IRIS_AXI_CLK);
+		iris_disable_power_domains(core,
+					   core->pmdomain_tbl->pd_devs[IRIS_CTRL_POWER_DOMAIN]);
+	} else {
+		core->iris_platform_data->vpu_ops->power_off_controller(core);
+	}
 err_unvote_icc:
 	iris_unset_icc_bw(core);
 err:
@@ -503,5 +795,22 @@ err:
 
 void iris_vpu_set_preset_registers(struct iris_core *core)
 {
+	const struct iris_platform_data *pd = core->iris_platform_data;
+	u32 i, val;
+
+	/*
+	 * Some platforms need more than the AHB2AXI bridge re-programmed after
+	 * a power cycle; the vendor keeps that set per platform.
+	 */
+	if (pd->reg_preset_tbl && pd->reg_preset_tbl_size) {
+		for (i = 0; i < pd->reg_preset_tbl_size; i++) {
+			val = readl(core->reg_base + pd->reg_preset_tbl[i].reg);
+			val &= ~pd->reg_preset_tbl[i].mask;
+			val |= pd->reg_preset_tbl[i].value & pd->reg_preset_tbl[i].mask;
+			writel(val, core->reg_base + pd->reg_preset_tbl[i].reg);
+		}
+		return;
+	}
+
 	writel(0x0, core->reg_base + 0xb0088);
 }

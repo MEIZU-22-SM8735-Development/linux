@@ -349,6 +349,8 @@ void iris_vdec_src_change(struct iris_inst *inst)
 	struct v4l2_event event = {0};
 	struct vb2_queue *src_q;
 
+	complete_all(&inst->first_ipsc_completion);
+
 	src_q = v4l2_m2m_get_src_vq(m2m_ctx);
 	if (!vb2_is_streaming(src_q))
 		return;
@@ -385,6 +387,9 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 		return ret;
 
 	inst->frame_counter = 0;
+	if (inst->state == IRIS_INST_INIT &&
+	    !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC))
+		reinit_completion(&inst->first_ipsc_completion);
 
 	return iris_process_streamon_input(inst);
 }
@@ -392,7 +397,28 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 int iris_vdec_streamon_output(struct iris_inst *inst)
 {
 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+	struct vb2_queue *src_q;
 	int ret;
+
+	/*
+	 * Clients such as ffmpeg call STREAMON(CAPTURE) immediately after
+	 * STREAMON(OUTPUT) without waiting for V4L2_EVENT_SOURCE_CHANGE.
+	 * On fast low-resolution buffer allocations this can race ahead of the
+	 * initial HFI settings-change event, starting the capture port with
+	 * stale fw_min_count/BUF_COMV counts. Wait briefly for the initial
+	 * settings-change response when input buffers are already queued.
+	 */
+	src_q = v4l2_m2m_get_src_vq(inst->m2m_ctx);
+	if (inst->state == IRIS_INST_INPUT_STREAMING &&
+	    !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC) &&
+	    src_q->queued_count) {
+		mutex_unlock(&inst->lock);
+		wait_for_completion_timeout(&inst->first_ipsc_completion,
+					    msecs_to_jiffies(100));
+		mutex_lock(&inst->lock);
+		if (inst->state == IRIS_INST_ERROR)
+			return -EBUSY;
+	}
 
 	ret = hfi_ops->session_set_config_params(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
 	if (ret)

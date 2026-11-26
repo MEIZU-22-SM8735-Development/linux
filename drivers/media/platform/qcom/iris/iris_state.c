@@ -61,6 +61,8 @@ int iris_inst_change_state(struct iris_inst *inst,
 
 change_state:
 	inst->state = request_state;
+	if (request_state == IRIS_INST_ERROR)
+		complete_all(&inst->first_ipsc_completion);
 	dev_dbg(inst->core->dev, "state changed from %x to %x\n",
 		inst->state, request_state);
 

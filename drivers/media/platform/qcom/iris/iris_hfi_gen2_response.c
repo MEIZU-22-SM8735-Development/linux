@@ -280,6 +280,9 @@ static int iris_hfi_gen2_handle_system_error(struct iris_core *core,
 	if (pkt)
 		dev_err(core->dev, "received system error of type %#x\n", pkt->type);
 
+	/* Collect the firmware/NoC evidence before the recovery resets the core. */
+	iris_vpu_dump_fw_error(core);
+
 	core->state = IRIS_CORE_ERROR;
 
 	mutex_lock(&core->lock);
@@ -391,7 +394,7 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
 	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
 
 	if (!buf->data_size && inst->state == IRIS_INST_STREAMING &&
-	    !(hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST)) {
+	    !(hfi_buffer->flags & (HFI_BUF_FW_FLAG_LAST | HFI_BUF_FW_FLAG_PSC_LAST))) {
 		buf->flags |= V4L2_BUF_FLAG_ERROR;
 	}
 
@@ -1012,7 +1015,7 @@ void iris_hfi_gen2_response_handler(struct iris_core *core)
 		struct iris_hfi_packet pkt = {.type = HFI_SYS_ERROR_WD_TIMEOUT};
 
 		dev_err(core->dev, "cpu watchdog error received\n");
-		core->state = IRIS_CORE_ERROR;
+		/* handle_system_error() collects the evidence, then marks ERROR. */
 		iris_hfi_gen2_handle_system_error(core, &pkt);
 
 		return;

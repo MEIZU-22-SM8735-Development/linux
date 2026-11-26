@@ -53,7 +53,11 @@ struct qcom_ubwc_cfg_data;
  * @clk_count: count of iris clocks
  * @resets: table of iris reset clocks
  * @controller_resets: table of controller reset clocks
+ * @power_off_resets: table of reset clocks asserted by the power-off path
+ * @max_core_mbpf: admission limit for the macroblocks of all sessions
+ * @max_core_mbps: admission limit for the macroblock rate of all sessions
  * @iris_platform_data: a structure for platform data
+ * @device_regions_mapped: number of firmware MMIO windows mapped into the IOMMU
  * @iris_firmware_data: a pointer to the firmware (or HFI) specific data
  * @iris_firmware_desc: a pointer to the firmware-specific descriptive data
  * @ubwc_cfg: UBWC configuration for the platform
@@ -98,11 +102,21 @@ struct iris_core {
 	u32					clk_count;
 	struct reset_control_bulk_data		*resets;
 	struct reset_control_bulk_data		*controller_resets;
+	struct reset_control_bulk_data		*power_off_resets;
 	const struct iris_platform_data		*iris_platform_data;
+	unsigned int				device_regions_mapped;
 	const struct iris_firmware_data		*iris_firmware_data;
 	const struct iris_firmware_desc		*iris_firmware_desc;
 	const struct qcom_ubwc_cfg_data		*ubwc_cfg;
 	enum iris_core_state			state;
+	/*
+	 * Whether the video hardware currently holds power.  core->state is not
+	 * a substitute: the watchdog path marks the core IRIS_CORE_ERROR before
+	 * the error handler runs, while the hardware is still powered.
+	 */
+	bool					hw_powered;
+	u32					max_core_mbpf;
+	u32					max_core_mbps;
 	dma_addr_t				iface_q_table_daddr;
 	dma_addr_t				sfr_daddr;
 	void					*iface_q_table_vaddr;

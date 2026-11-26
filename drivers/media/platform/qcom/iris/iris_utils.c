@@ -112,7 +112,7 @@ int iris_check_core_mbpf(struct iris_inst *inst)
 		total_mbpf += iris_get_mbpf(instance);
 	mutex_unlock(&core->lock);
 
-	if (total_mbpf > core->iris_platform_data->max_core_mbpf)
+	if (total_mbpf > core->max_core_mbpf)
 		return -ENOMEM;
 
 	return 0;
@@ -131,7 +131,7 @@ int iris_check_core_mbps(struct iris_inst *inst)
 	}
 	mutex_unlock(&core->lock);
 
-	if (total_mbps > core->iris_platform_data->max_core_mbps)
+	if (total_mbps > core->max_core_mbps)
 		return -ENOMEM;
 
 	return 0;

@@ -1155,6 +1155,9 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
 	if (ret)
 		return ret;
 
+	if (V4L2_TYPE_IS_CAPTURE(plane))
+		inst_hfi_gen2->opsc_properties_set = false;
+
 	return iris_wait_for_session_response(inst, false);
 }
 

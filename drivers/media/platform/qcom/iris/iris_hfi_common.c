@@ -121,6 +121,15 @@ int iris_hfi_pm_suspend(struct iris_core *core)
 {
 	int ret;
 
+	/*
+	 * A failed resume can leave runtime PM believing the device is active
+	 * while the video block is already down.  Reading its registers then
+	 * touches an unclocked block, so let the suspend complete untouched;
+	 * there is nothing left to quiesce.
+	 */
+	if (!READ_ONCE(core->hw_powered))
+		return 0;
+
 	ret = iris_vpu_prepare_pc(core);
 	if (ret) {
 		pm_runtime_mark_last_busy(core->dev);

@@ -65,7 +65,12 @@ static struct clk_alpha_pll video_cc_pll0 = {
 				.fw_name = "bi_tcxo",
 			},
 			.num_parents = 1,
-			.ops = &clk_alpha_pll_reset_lucid_ole_ops,
+			/*
+			 * The video OPP changes the rate while the PLL is in
+			 * standby. Keep the PLL out of reset so it can latch the
+			 * new rate before the RCG is enabled.
+			 */
+			.ops = &clk_alpha_pll_lucid_evo_ops,
 		},
 	},
 };
@@ -141,7 +146,15 @@ static struct clk_rcg2 video_cc_mvs0_clk_src = {
 		.parent_data = video_cc_parent_data_1,
 		.num_parents = ARRAY_SIZE(video_cc_parent_data_1),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_ops,
+		/*
+		 * The vendor marks this RCG "enable_safe_config": it parks on the safe
+		 * source while disabled and writes the configuration on enable.
+		 * clk_rcg2_shared_ops is the mainline equivalent (upstream videocc-sm8750
+		 * uses it for the same clock); with plain rcg2 ops a rate request made
+		 * before the GDSC/root clock is up never reaches the hardware and the core
+		 * stays at the 576 MHz probe default (192 MHz after the fixed /3).
+		 */
+		.ops = &clk_rcg2_shared_ops,
 	},
 };
 
@@ -310,7 +323,15 @@ static struct gdsc video_cc_mvs0_gdsc = {
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 	.parent = &video_cc_mvs0c_gdsc.pd,
-	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL,
+	/*
+	 * HW_CTRL_TRIGGER, not HW_CTRL: the VPU3 power sequence powers the domain
+	 * from software, loads the firmware and only then hands it to the firmware
+	 * with dev_pm_genpd_set_hwmode().  With HW_CTRL, gdsc_enable() sets
+	 * HW_CONTROL right after power-on, the domain drops again because no
+	 * firmware runs yet, and video_cc_mvs0_clk reports "status stuck at 'off'".
+	 * Every upstream videocc uses HW_CTRL_TRIGGER for this GDSC.
+	 */
+	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE | HW_CTRL_TRIGGER,
 };
 
 static struct clk_regmap *video_cc_tuna_clocks[] = {
@@ -367,8 +388,22 @@ MODULE_DEVICE_TABLE(of, video_cc_tuna_match_table);
 
 static int video_cc_tuna_probe(struct platform_device *pdev)
 {
+	struct clk *iface;
 	struct regmap *regmap;
 	int ret;
+
+	/*
+	 * Access to this block depends on the GCC video AHB clock.  The GCC
+	 * probe forces it on as well, but taking it here through the clock
+	 * framework is what makes the dependency explicit: the clock is
+	 * already registered, so this returns -EPROBE_DEFER instead of letting
+	 * a register access run with the bus clock gated.  The clock stays
+	 * enabled for the lifetime of the device (devm-managed).
+	 */
+	iface = devm_clk_get_optional_enabled(&pdev->dev, "iface");
+	if (IS_ERR(iface))
+		return dev_err_probe(&pdev->dev, PTR_ERR(iface),
+				     "failed to enable iface clock\n");
 
 	regmap = qcom_cc_map(pdev, &video_cc_tuna_desc);
 	if (IS_ERR(regmap))

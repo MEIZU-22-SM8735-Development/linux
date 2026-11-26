@@ -16,6 +16,7 @@
 #include "iris_platform_sm8550.h"
 #include "iris_platform_sm8650.h"
 #include "iris_platform_sm8750.h"
+#include "iris_platform_tuna.h"
 #include "iris_platform_x1p42100.h"
 
 static const struct iris_firmware_desc iris_vpu30_p4_s6_gen2_desc = {
@@ -34,6 +35,19 @@ static const struct iris_firmware_desc iris_vpu30_p1_gen2_desc = {
 	.firmware_data = &iris_hfi_gen2_data,
 	.get_vpu_buffer_size = iris_vpu_buf_size,
 	.fwname = "qcom/vpu/vpu30_p1_s7.mbn",
+};
+
+/*
+ * SM8735 reports VPU_VERSION_IRIS33_2P in its vendor platform data: an Iris3
+ * VPU with two VPP pipes, driven by the vendor's vpu30_2v firmware
+ * (PROD_IRIS3_2P, video-firmware 3.4).  The firmware name is the vendor's own
+ * file under /firmware on the vendor partition; the buffer sizes follow the
+ * VPU33 layout the vendor uses for this part.
+ */
+static const struct iris_firmware_desc iris_vpu30_2v_gen2_desc = {
+	.firmware_data = &iris_hfi_gen2_data,
+	.get_vpu_buffer_size = iris_vpu33_buf_size,
+	.fwname = "qcom/vpu/vpu30_2v.mbn",
 };
 
 static const struct iris_firmware_desc iris_vpu33_p4_gen2_desc = {
@@ -246,4 +260,49 @@ const struct iris_platform_data x1p42100_data = {
 	.max_session_count = 16,
 	.max_core_mbpf = NUM_MBS_8K * 2,
 	.max_core_mbps = ((7680 * 4320) / 256) * 60,
+};
+
+const struct iris_platform_data tuna_data = {
+	.firmware_desc = &iris_vpu30_2v_gen2_desc,
+	/* VPU_VERSION_IRIS33_2P in the vendor platform data */
+	.vpu_ops = &iris_vpu33_ops,
+	.icc_tbl = iris_icc_info_vpu3x,
+	.icc_tbl_size = ARRAY_SIZE(iris_icc_info_vpu3x),
+	.clk_rst_tbl = tuna_clk_reset_table,
+	.clk_rst_tbl_size = ARRAY_SIZE(tuna_clk_reset_table),
+	.controller_rst_tbl = tuna_controller_reset_table,
+	.controller_rst_tbl_size = ARRAY_SIZE(tuna_controller_reset_table),
+	.power_off_rst_tbl = tuna_power_off_reset_table,
+	.power_off_rst_tbl_size = ARRAY_SIZE(tuna_power_off_reset_table),
+	.reset_hold_us = 1000,
+	.bw_tbl_dec = iris_bw_table_dec_vpu3x,
+	.bw_tbl_dec_size = ARRAY_SIZE(iris_bw_table_dec_vpu3x),
+	.pmdomain_tbl = iris_pmdomain_table_vpu3x,
+	.pmdomain_tbl_size = ARRAY_SIZE(iris_pmdomain_table_vpu3x),
+	.opp_pd_tbl = iris_opp_pd_table_vpu3x,
+	.opp_pd_tbl_size = ARRAY_SIZE(iris_opp_pd_table_vpu3x),
+	.clk_tbl = tuna_clk_table,
+	.clk_tbl_size = ARRAY_SIZE(tuna_clk_table),
+	.opp_clk_tbl = iris_opp_clk_table_vpu3x,
+	/* Upper bound of DMA address range */
+	.dma_mask = 0xe0000000 - 1,
+	.inst_iris_fmts = iris_fmts_vpu3x_dec,
+	.inst_iris_fmts_size = ARRAY_SIZE(iris_fmts_vpu3x_dec),
+	.inst_caps = &platform_inst_cap_sm8550,
+	.tz_cp_config_data = tz_cp_config_vpu3,
+	.tz_cp_config_data_size = ARRAY_SIZE(tz_cp_config_vpu3),
+	.power_ctrl_handshake = true,
+	/*
+	 * CTRL_STATUS: FATAL | UC_REGION_NOT_SET | HW_FENCE_QUEUE, from the
+	 * vendor's hfi_ctrl_status_type; only READY (bit 0) means booted.
+	 */
+	.ctrl_status_err_mask = BIT(1) | BIT(2) | BIT(3),
+	.reg_preset_tbl = tuna_reg_preset_table,
+	.reg_preset_tbl_size = ARRAY_SIZE(tuna_reg_preset_table),
+	.dev_region_tbl = tuna_device_region_table,
+	.dev_region_tbl_size = ARRAY_SIZE(tuna_device_region_table),
+	.num_vpp_pipe = 2,
+	.max_session_count = 16,
+	.max_core_mbpf = 139264,	/* vendor MAX_MBPF */
+	.max_core_mbps = 3916800,	/* vendor MAX_MBPS */
 };

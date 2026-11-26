@@ -12,8 +12,44 @@
 #define WRAPPER_BASE_OFFS			0x000B0000
 #define WRAPPER_TZ_BASE_OFFS			0x000C0000
 #define AON_BASE_OFFS				0x000E0000
+/*
+ * VCODEC NoC error logger, only meaningful on the iris33 platforms with two
+ * VPP pipes: the vendor reads these when the firmware reports a system error
+ * and the hardware still holds power (__read_noc_err_register_iris33_2p()).
+ */
+#define NOC_BASE_OFFS				0x00010000
+#define NOC_ERL_MAINCTL				(NOC_BASE_OFFS + 0x3508)
+#define NOC_ERL_ERRCLR				(NOC_BASE_OFFS + 0x3518)
+#define NOC_ERL_ERRLOG0_LOW			(NOC_BASE_OFFS + 0x3520)
+#define NOC_ERL_ERRLOG0_HIGH			(NOC_BASE_OFFS + 0x3524)
+#define NOC_ERL_ERRLOG1_LOW			(NOC_BASE_OFFS + 0x3528)
+#define NOC_ERL_ERRLOG1_HIGH			(NOC_BASE_OFFS + 0x352c)
+#define NOC_ERL_ERRLOG2_LOW			(NOC_BASE_OFFS + 0x3530)
+#define NOC_ERL_ERRLOG2_HIGH			(NOC_BASE_OFFS + 0x3534)
+#define NOC_ERL_ERRLOG3_LOW			(NOC_BASE_OFFS + 0x3538)
+#define NOC_ERL_ERRLOG3_HIGH			(NOC_BASE_OFFS + 0x353c)
+#define NOC_ERL_ERRCLR_CLEAR			BIT(0)
+
+/*
+ * NoC sideband idle status.  The vendor's iris33 power-off sequence waits for
+ * these four registers to report "no pending sideband traffic" (bits 15/11/23/13
+ * respectively) before it resets the AHB2AXI bridge and drops the vcodec
+ * domain; register/bit pairing follows __power_off_iris33_hardware().
+ */
+#define NOC_SIDEBAND_IDLE0			(NOC_BASE_OFFS + 0x3300)
+#define NOC_SIDEBAND_IDLE1			(NOC_BASE_OFFS + 0x3304)
+#define NOC_SIDEBAND_IDLE2			(NOC_BASE_OFFS + 0x330c)
+#define NOC_SIDEBAND_IDLE3			(NOC_BASE_OFFS + 0x3310)
+#define NOC_SIDEBAND_IDLE0_BUSY			BIT(15)
+#define NOC_SIDEBAND_IDLE1_BUSY			BIT(11)
+#define NOC_SIDEBAND_IDLE2_BUSY			BIT(23)
+#define NOC_SIDEBAND_IDLE3_BUSY			BIT(13)
 
 #define VCODEC_SS_IDLE_STATUSN			(VCODEC_BASE_OFFS + 0x70)
+#define VCODEC_SS_IDLE_STATUS_IDLE		BIT(22)
+/* VCODEC DMA spare 3, at the offset the vendor uses in the iris window */
+#define VCODEC_DMA_SPARE_3			(VCODEC_BASE_OFFS + 0x87B8)
+#define VCODEC_DMA_SPARE_3_HALT			BIT(0)
 
 #define AON_WRAPPER_MVP_NOC_RESET_REQ		(AON_MVP_NOC_RESET + 0x000)
 #define VIDEO_NOC_RESET_REQ			(BIT(0) | BIT(1))
@@ -31,6 +67,9 @@
 
 #define CPU_IC_SOFTINT				(CPU_IC_BASE_OFFS + 0x150)
 #define CPU_IC_SOFTINT_H2A_SHFT			0x0
+
+#define DEVICE_REGION_ADDR			(CPU_CS_BASE_OFFS + 0x24)
+#define DEVICE_REGION_SIZE			(CPU_CS_BASE_OFFS + 0x28)
 
 #define CPU_CS_AHB_BRIDGE_SYNC_RESET		(CPU_CS_BASE_OFFS + 0x160)
 #define CORE_BRIDGE_SW_RESET			BIT(0)
@@ -60,6 +99,9 @@
 
 #define WRAPPER_IRIS_VCODEC_VPU_WRAPPER_SPARE_0	(WRAPPER_BASE_OFFS + 0x78)
 #define WRAPPER_CORE_POWER_STATUS		(WRAPPER_BASE_OFFS + 0x80)
+#define WRAPPER_CORE_POWER_CONTROL		(WRAPPER_BASE_OFFS + 0x84)
+#define CORE_POWER_STATUS_ON			BIT(1)
+#define CORE_POWER_CTRL_HW			BIT(0)
 #define WRAPPER_CORE_CLOCK_CONFIG		(WRAPPER_BASE_OFFS + 0x88)
 #define CORE_CLK_RUN				0x0
 

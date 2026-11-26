@@ -59,6 +59,7 @@ extern const struct iris_platform_data sm8250_data;
 extern const struct iris_platform_data sm8550_data;
 extern const struct iris_platform_data sm8650_data;
 extern const struct iris_platform_data sm8750_data;
+extern const struct iris_platform_data tuna_data;
 extern const struct iris_platform_data x1p42100_data;
 
 enum platform_clk_type {
@@ -288,6 +289,23 @@ struct iris_firmware_desc {
 	const char *fwname;
 };
 
+/*
+ * Windows the firmware accesses through its own address space (AON registers,
+ * the protocol fence block and the qtimer); the vendor programs the union of
+ * them into DEVICE_REGION_ADDR/SIZE before booting the firmware.
+ */
+struct iris_device_region {
+	u32 phys;
+	u32 size;
+	u32 dev;
+};
+
+struct platform_reg_preset {
+	u32 reg;
+	u32 value;
+	u32 mask;
+};
+
 struct iris_platform_data {
 	/*
 	 * XXX: replace with gen1 / gen2 pointers once we have platforms
@@ -311,6 +329,17 @@ struct iris_platform_data {
 	unsigned int clk_rst_tbl_size;
 	const char * const *controller_rst_tbl;
 	unsigned int controller_rst_tbl_size;
+	/*
+	 * Reset lines the power-off path asserts.  The IRIS33 sequences are not
+	 * symmetric: power-up resets AXI and MVS0C only, while power-down also
+	 * resets MVS0, so the two paths need separate tables.
+	 */
+	const char * const *power_off_rst_tbl;
+	unsigned int power_off_rst_tbl_size;
+	const struct platform_reg_preset *reg_preset_tbl;
+	unsigned int reg_preset_tbl_size;
+	const struct iris_device_region *dev_region_tbl;
+	unsigned int dev_region_tbl_size;
 	u64 dma_mask;
 	const u32 *inst_iris_fmts;
 	u32 inst_iris_fmts_size;
@@ -319,6 +348,29 @@ struct iris_platform_data {
 	u32 tz_cp_config_data_size;
 	u32 num_vpp_pipe;
 	bool no_aon;
+	/*
+	 * The VPU wrapper has its own power mode register (the vendor module
+	 * calls it WRAPPER_CORE_POWER_CONTROL): it must be put in software mode
+	 * before the vcodec GDSC is switched on and put in hardware mode when
+	 * the firmware takes over, and its status polled, exactly like the
+	 * vendor's __switch_gdsc_mode_iris33().  Without it the GDSC and the
+	 * wrapper disagree about who owns the power request.
+	 */
+	bool power_ctrl_handshake;
+	/*
+	 * Hold time between asserting and deasserting the controller resets on
+	 * power-up, taken from the vendor's __power_on_iris33_controller()
+	 * (usleep_range(1000, 1100) between the asserts and the de-asserts).
+	 * Zero keeps the upstream back-to-back reset_control_bulk_reset().
+	 */
+	u32 reset_hold_us;
+	/*
+	 * Error bits of the firmware boot status register (CTRL_STATUS).  Zero
+	 * keeps the original "any non-zero status means the firmware booted"
+	 * behaviour; IRIS33 platforms list the vendor's bits and only accept
+	 * the READY bit.
+	 */
+	u32 ctrl_status_err_mask;
 	u32 max_session_count;
 	/* max number of macroblocks per frame supported */
 	u32 max_core_mbpf;

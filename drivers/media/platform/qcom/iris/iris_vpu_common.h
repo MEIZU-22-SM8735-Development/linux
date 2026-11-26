@@ -25,12 +25,15 @@ struct vpu_ops {
 };
 
 int iris_vpu_boot_firmware(struct iris_core *core);
+bool iris_vpu_hw_power_collapsed(struct iris_core *core);
+void iris_vpu_dump_fw_error(struct iris_core *core);
 void iris_vpu_raise_interrupt(struct iris_core *core);
 void iris_vpu_clear_interrupt(struct iris_core *core);
 int iris_vpu_watchdog(struct iris_core *core, u32 intr_status);
 int iris_vpu_prepare_pc(struct iris_core *core);
 int iris_vpu_power_on_controller(struct iris_core *core);
 int iris_vpu_power_on_hw(struct iris_core *core);
+void iris_vpu_set_power_ctrl_sw(struct iris_core *core);
 int iris_vpu_set_hwmode(struct iris_core *core);
 int iris_vpu_switch_to_hwmode(struct iris_core *core);
 int iris_vpu_power_on(struct iris_core *core);

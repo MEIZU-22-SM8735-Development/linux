@@ -5,7 +5,9 @@
 
 #include <linux/clk.h>
 #include <linux/interconnect.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
@@ -15,6 +17,54 @@
 #include "iris_core.h"
 #include "iris_ctrls.h"
 #include "iris_vidc.h"
+
+static void iris_unmap_device_regions(void *data)
+{
+	struct iris_core *core = data;
+	const struct iris_device_region *regions = core->iris_platform_data->dev_region_tbl;
+	struct iommu_domain *domain = iommu_get_domain_for_dev(core->dev);
+
+	while (core->device_regions_mapped) {
+		const struct iris_device_region *region = &regions[--core->device_regions_mapped];
+
+		iommu_unmap(domain, region->dev, region->size);
+	}
+}
+
+static int iris_map_device_regions(struct iris_core *core)
+{
+	const struct iris_platform_data *pdata = core->iris_platform_data;
+	struct iommu_domain *domain;
+	int ret;
+
+	if (!pdata->dev_region_tbl_size)
+		return 0;
+
+	domain = iommu_get_domain_for_dev(core->dev);
+	if (!domain || !iommu_is_dma_domain(domain))
+		return dev_err_probe(core->dev, -ENODEV,
+				     "firmware MMIO needs an IOMMU DMA domain\n");
+
+	ret = devm_add_action_or_reset(core->dev, iris_unmap_device_regions, core);
+	if (ret)
+		return ret;
+
+	/* DT reserves these fixed IOVAs from the DMA allocator. */
+	while (core->device_regions_mapped < pdata->dev_region_tbl_size) {
+		const struct iris_device_region *region =
+			&pdata->dev_region_tbl[core->device_regions_mapped];
+
+		ret = iommu_map(domain, region->dev, region->phys, region->size,
+				IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO | IOMMU_NOEXEC, GFP_KERNEL);
+		if (ret)
+			return dev_err_probe(core->dev, ret, "failed to map firmware MMIO at %#x\n",
+					     region->dev);
+
+		core->device_regions_mapped++;
+	}
+
+	return 0;
+}
 
 static int iris_init_icc(struct iris_core *core)
 {
@@ -123,12 +173,20 @@ static int iris_init_resets(struct iris_core *core)
 	if (ret)
 		return ret;
 
-	if (!core->iris_platform_data->controller_rst_tbl_size)
+	if (core->iris_platform_data->controller_rst_tbl_size) {
+		ret = iris_init_reset_table(core, &core->controller_resets,
+					    core->iris_platform_data->controller_rst_tbl,
+					    core->iris_platform_data->controller_rst_tbl_size);
+		if (ret)
+			return ret;
+	}
+
+	if (!core->iris_platform_data->power_off_rst_tbl_size)
 		return 0;
 
-	return iris_init_reset_table(core, &core->controller_resets,
-				     core->iris_platform_data->controller_rst_tbl,
-				     core->iris_platform_data->controller_rst_tbl_size);
+	return iris_init_reset_table(core, &core->power_off_resets,
+				     core->iris_platform_data->power_off_rst_tbl,
+				     core->iris_platform_data->power_off_rst_tbl_size);
 }
 
 static int iris_init_resources(struct iris_core *core)
@@ -219,6 +277,59 @@ static void iris_sys_error_handler(struct work_struct *work)
 	iris_core_init(core);
 }
 
+/*
+ * The video sku is an efuse bit: the vendor switches from tuna_data_v0 to
+ * tuna_data_v1 when bit 29 of the word at 0x221C8114 is set, dropping the two
+ * highest core frequencies (533.333/444 MHz) and the admission limits, so a
+ * binned-down part is not clocked above its rating.
+ *
+ * Reading the fuse is fail-open (keep the full table on any error except
+ * -EPROBE_DEFER); enforcing a known sku1 restriction is fail-closed (probe
+ * fails if an OPP cannot be disabled rather than hide the over-drive).
+ */
+static int iris_init_video_sku(struct iris_core *core)
+{
+	u32 val;
+	int ret;
+
+	ret = nvmem_cell_read_u32(core->dev, "video-sku-version", &val);
+	if (ret == -EPROBE_DEFER)
+		return dev_err_probe(core->dev, ret, "waiting for the sku efuse provider\n");
+
+	if (ret) {
+		dev_dbg(core->dev, "video sku efuse not available: %d\n", ret);
+		return 0;
+	}
+
+	dev_info(core->dev, "video sku %u (efuse %#010x)\n", !!(val & BIT(29)), val);
+	if (!(val & BIT(29)))
+		return 0;
+
+	/*
+	 * OPP API rather than the table directly: rate requests go through
+	 * devfreq_recommended_opp(), which skips disabled OPPs.  The frequencies
+	 * must match the DT's opp-hz exactly - disabling is a lookup by
+	 * frequency, so a rounded DTB turns this into a silent no-op.
+	 */
+	ret = dev_pm_opp_disable(core->dev, 533333333);
+	if (ret) {
+		dev_err(core->dev, "could not disable the 533 MHz sku1 OPP: %d\n", ret);
+		return ret;
+	}
+
+	ret = dev_pm_opp_disable(core->dev, 444000000);
+	if (ret) {
+		dev_err(core->dev, "could not disable the 444 MHz sku1 OPP: %d\n", ret);
+		return ret;
+	}
+
+	/* vendor core_data_tuna_v1: MAX_MBPF / MAX_MBPS */
+	core->max_core_mbpf = 104448;	/* 3 * (4096 * 2176) / 256 */
+	core->max_core_mbps = 2088960;	/* (4096 * 2176) / 256 * 60 */
+
+	return 0;
+}
+
 static int iris_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -253,6 +364,8 @@ static int iris_probe(struct platform_device *pdev)
 	core->iris_platform_data = of_device_get_match_data(core->dev);
 	core->iris_firmware_desc = core->iris_platform_data->firmware_desc;
 	core->iris_firmware_data = core->iris_firmware_desc->firmware_data;
+	core->max_core_mbpf = core->iris_platform_data->max_core_mbpf;
+	core->max_core_mbps = core->iris_platform_data->max_core_mbps;
 
 	core->ubwc_cfg = qcom_ubwc_config_get_data();
 	if (IS_ERR(core->ubwc_cfg))
@@ -268,6 +381,14 @@ static int iris_probe(struct platform_device *pdev)
 	iris_init_ops(core);
 
 	ret = iris_init_resources(core);
+	if (ret)
+		return ret;
+
+	ret = iris_init_video_sku(core);
+	if (ret)
+		return ret;
+
+	ret = iris_map_device_regions(core);
 	if (ret)
 		return ret;
 
@@ -383,6 +504,10 @@ static const struct of_device_id iris_dt_match[] = {
 	{
 		.compatible = "qcom,sm8750-iris",
 		.data = &sm8750_data,
+	},
+	{
+		.compatible = "qcom,tuna-iris",
+		.data = &tuna_data,
 	},
 	{
 		.compatible = "qcom,x1p42100-iris",

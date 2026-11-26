@@ -181,6 +181,7 @@ int iris_open(struct file *filp)
 	INIT_LIST_HEAD(&inst->buffers[BUF_PARTIAL].list);
 	init_completion(&inst->completion);
 	init_completion(&inst->flush_completion);
+	init_completion(&inst->first_ipsc_completion);
 
 	iris_v4l2_fh_init(inst, filp);
 
@@ -433,7 +434,7 @@ static int iris_enum_frameintervals(struct file *filp, void *fh,
 		return -EINVAL;
 
 	mbpf = NUM_MBS_PER_FRAME(fival->height, fival->width);
-	fps = DIV_ROUND_UP(core->iris_platform_data->max_core_mbps, mbpf);
+	fps = DIV_ROUND_UP(core->max_core_mbps, mbpf);
 
 	fival->type = V4L2_FRMIVAL_TYPE_STEPWISE;
 	fival->stepwise.min.numerator = 1;

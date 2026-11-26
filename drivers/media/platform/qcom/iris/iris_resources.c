@@ -74,25 +74,42 @@ int iris_enable_power_domains(struct iris_core *core, struct device *pd_dev)
 {
 	int ret;
 
+	/*
+	 * Vote the OPP before powering the domain so the rails are at a valid
+	 * level when it comes up.  The clock rate itself is not touched here on
+	 * platforms whose RCG parks while disabled (clk_rcg2_shared_ops): the
+	 * request is only stashed and replayed when the clock is enabled, and
+	 * the session frequency is applied by iris_vpu_power_on().
+	 */
 	ret = iris_opp_set_rate(core->dev, ULONG_MAX);
 	if (ret)
 		return ret;
 
 	ret = pm_runtime_get_sync(pd_dev);
-	if (ret < 0)
+	if (ret < 0) {
+		/*
+		 * get_sync() has already taken the reference even when it then
+		 * fails; drop it or the domain can never power down again.
+		 */
+		pm_runtime_put_noidle(pd_dev);
 		return ret;
+	}
 
-	return ret;
+	/*
+	 * pm_runtime_get_sync() returns 1 when the domain was already active.
+	 * That is success, not an error: callers treat any non-zero return as a
+	 * failure and would abort a power-up that is perfectly fine.
+	 */
+	return 0;
 }
 
 int iris_disable_power_domains(struct iris_core *core, struct device *pd_dev)
 {
-	int ret;
-
-	ret = iris_opp_set_rate(core->dev, 0);
-	if (ret)
-		return ret;
-
+	/*
+	 * The OPP (and with it the MMCX/MXC corner) is dropped once, after the
+	 * whole teardown, by iris_vpu_power_off(); lowering it here would move
+	 * the rails down before every single domain transition.
+	 */
 	pm_runtime_put_sync(pd_dev);
 
 	return 0;

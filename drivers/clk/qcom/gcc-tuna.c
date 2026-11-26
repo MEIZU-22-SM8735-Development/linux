@@ -2651,6 +2651,35 @@ static struct clk_branch gcc_usb3_prim_phy_pipe_clk = {
 	},
 };
 
+/*
+ * The video clock controller's register block is only accessible while
+ * this bus clock runs.  gcc_tuna_probe() forces the bit on, but registering
+ * the branch lets videocc request it through the clock framework, turning
+ * the ordering into a PROBE_DEFER instead of a link-order accident.
+ */
+static struct clk_branch gcc_video_ahb_clk = {
+	.halt_reg = 0x32004,
+	.halt_check = BRANCH_HALT_SKIP,
+	.hwcg_reg = 0x32004,
+	.hwcg_bit = 1,
+	.clkr = {
+		.enable_reg = 0x32004,
+		.enable_mask = BIT(0),
+		.hw.init = &(const struct clk_init_data) {
+			.name = "gcc_video_ahb_clk",
+			/*
+			 * Keep it enabled even before videocc probes: this bus
+			 * clock gates access to the video clock controller, and
+			 * clk_disable_unused() would otherwise switch it off
+			 * while the controller is still deferred, so the first
+			 * register access would hang the bus.
+			 */
+			.flags = CLK_IGNORE_UNUSED,
+			.ops = &clk_branch2_ops,
+		},
+	},
+};
+
 static struct clk_branch gcc_video_axi0_clk = {
 	.halt_reg = 0x32018,
 	.halt_check = BRANCH_HALT_SKIP,
@@ -2821,6 +2850,7 @@ static struct clk_regmap *gcc_tuna_clocks[] = {
 	[GCC_USB3_PRIM_PHY_COM_AUX_CLK] = &gcc_usb3_prim_phy_com_aux_clk.clkr,
 	[GCC_USB3_PRIM_PHY_PIPE_CLK] = &gcc_usb3_prim_phy_pipe_clk.clkr,
 	[GCC_USB3_PRIM_PHY_PIPE_CLK_SRC] = &gcc_usb3_prim_phy_pipe_clk_src.clkr,
+	[GCC_VIDEO_AHB_CLK] = &gcc_video_ahb_clk.clkr,
 	[GCC_VIDEO_AXI0_CLK] = &gcc_video_axi0_clk.clkr,
 	[GCC_VIDEO_AXI1_CLK] = &gcc_video_axi1_clk.clkr,
 };
@@ -2888,20 +2918,12 @@ static const struct regmap_config gcc_tuna_regmap_config = {
 };
 
 /*
- * PCIe0 and its PHY.  The vendor keeps these as two standalone gdsc nodes
- * whose regs are the GDSCR addresses, 0x16b004 and 0x16c000 (live:14694,
- * live:14707); this controller's window starts at 0x100000 (tuna.dtsi:142),
- * so the offsets are 0x6b004 and 0x6c000, the same pair sm8750 uses
- * (gcc-sm8750.c:2883-2909).  Their collapse votes are bits 0 and 2 of the
- * gcc_apcs_gdsc_vote_ctrl syscon at 0x15214c (live:14688, live:14700,
- * live:14713) -> .collapse_ctrl 0x5214c, and the flags are the vendor's own
- * properties: support-cfg-gdscr -> POLL_CFG_GDSCR (status is at gdscr + 4,
- * gdsc.c:35), retain-regs -> RETAIN_FF_ENABLE (bit 11 in both gdsc.c:34 and
- * the vendor's RETAIN_FF_ENABLE_MASK), collapse-vote -> VOTABLE (gdsc.c:563).
- * The vendor declares no clamp-io and no hw-trigger, so neither flag is set.
- * The CFG_GDSCR wait fields are not in the runtime DT and keep mainline's
- * defaults (gdsc.c:38-40, written at gdsc.c:525-534); sm8750 is the only
- * sibling that overrides one of them (clk_dis_wait_val = 0xf for PCIe0).
+ * PCIe0 and its PHY, two standalone gdsc nodes as the vendor has them.
+ * Their GDSCRs are 0x16b004/0x16c000 against this controller's 0x100000
+ * window, so offsets 0x6b004/0x6c000, the pair sm8750 also uses.  Collapse
+ * votes are bits 0 and 2 of the gcc_apcs_gdsc_vote_ctrl syscon at 0x15214c
+ * (.collapse_ctrl 0x5214c).  Flags follow the vendor: POLL_CFG_GDSCR,
+ * RETAIN_FF_ENABLE and VOTABLE; no clamp-io, no hw-trigger.
  */
 static struct gdsc gcc_pcie_0_gdsc = {
 	.gdscr = 0x6b004,
