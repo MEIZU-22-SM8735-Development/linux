@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * M2582 PCIe0 and WCN7750. Wiring, register windows and stream IDs follow
- * the phone's factory runtime DT (android-live-ON/live-fdt.dts).
+ * M2582 PCIe0 and WCN7750.  Wiring, register windows and stream IDs
+ * follow the phone's factory runtime DT.
  */
 
 #include <dt-bindings/clock/qcom,gcc-tuna.h>

@@ -67,13 +67,11 @@
 		/* The tuna driver data supplies the QCOM PLL setup and both reference clocks. */
 		compatible = "qcom,tuna-snps-eusb2-phy";
 		/*
-		 * M2582: all three regions, exactly as the factory has them. The
-		 * driver only used the first, but the vendor's own init calls
-		 * msm_eusb2_phy_power() *before* the register sequence and that
-		 * function writes eud_enable_reg -- the second region. Without it
-		 * mapped the PHY's APB access window never opens, which matches what
-		 * we measure: writing APB_ACCESS_CMD (0x130) reads back 0, i.e. the
-		 * write is discarded, while writes to other registers appear to land.
+		 * M2582: all three regions, exactly as the factory has them.  The driver
+		 * used only the first, but the vendor's init calls msm_eusb2_phy_power()
+		 * before the register sequence and that writes eud_enable_reg in the
+		 * second.  Without it mapped the PHY's APB access window never opens:
+		 * writing APB_ACCESS_CMD (0x130) reads back 0 while other registers land.
 		 */
 		reg = <0 0x088e3000 0 0x154>,
 		      <0 0x088e2000 0 0x04>,
@@ -322,13 +320,12 @@
 			usb-role-switch;
 
 			/*
-			 * Do not advertise USB2 Link Power Management. The vendor's running kernel
-			 * has DCFG 0x00a0082d and DCTL 0x80f00000 against our 0x00e00805 and
-			 * 0x8f000000 -- bit 22 (LPM_CAP) and the HIRD_THRES field are set only in
-			 * ours, and the two registers agree with each other on both sides.
-			 * With LPM_CAP advertised the host may put the link into L1 and it then sits
-			 * suspended instead of answering: the device attaches at high speed and then
-			 * never accepts an address.
+			 * Do not advertise USB2 Link Power Management.  The vendor's running
+			 * kernel has DCFG 0x00a0082d and DCTL 0x80f00000 against our 0x00e00805 and
+			 * 0x8f000000 -- bit 22 (LPM_CAP) is set only in ours.  With LPM_CAP
+			 * advertised the host may put the link into L1 and it then sits suspended
+			 * instead of answering: the device attaches at high speed and never
+			 * accepts an address.
 			 */
 			snps,usb2-gadget-lpm-disable;
 			/*

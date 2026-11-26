@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 /*
- * The combo PHY's DP clock outputs are dispcc parents by name, not by index:
- * dispcc-tuna.c:250-251 and :291 give the DPTX0 link/pixel clock sources the
- * fw_names "dp0_phy_pll_link_clk" and "dp0_phy_pll_vco_div_clk", and
- * clk_core_get() resolves an fw_name against this node's own clock-names
- * (drivers/clk/clk.c:488-489).  The clkdev/global-name fallback cannot match
- * the PHY's generated "88e8000.phy::link_clk" (phy-qcom-qmp-combo.c:4842), so
- * both sources stay orphaned unless the two entries below are present.
+ * The combo PHY's DP clock outputs are dispcc parents by name, not by
+ * index: dispcc-tuna.c gives the DPTX0 link/pixel sources the fw_names
+ * "dp0_phy_pll_link_clk" and "dp0_phy_pll_vco_div_clk", and clk_core_get()
+ * resolves a fw_name against this node's own clock-names.  The clkdev
+ * fallback cannot match the PHY's generated name, so both sources stay
+ * orphaned unless the two entries below are present.
  */
 #include <dt-bindings/phy/phy-qcom-qmp.h>
 
 &soc {
 /*
- * dispcc is a sibling of mdss, not a child of it: mdss takes its clocks from
- * dispcc while dispcc takes two of its parents from the DSI PHY, so nesting
- * dispcc inside mdss makes the device tree claim a cycle -- mdss cannot probe
- * until dispcc exists, and dispcc cannot exist until its parent mdss has. The
- * kernel spots this and refuses to bind either one, which is why /dev/dri
- * stayed empty. sm8650.dtsi has exactly the same three blocks and keeps them
- * all at the same level for the same reason.
+ * dispcc is a sibling of mdss, not a child: mdss takes clocks from dispcc
+ * while dispcc takes two parents from the DSI PHY, so nesting claims a
+ * cycle and the kernel refuses to bind either one (/dev/dri stays empty).
+ * sm8650.dtsi keeps the same three blocks at the same level.
  */
 	dispcc: clock-controller@af00000 {
 		compatible = "qcom,tuna-dispcc";
@@ -149,21 +145,15 @@
 						data-lanes = <0 1 2 3>;
 
 						/*
-						 * The panel's own TE pin (TLMM 77; the factory's
+						 * The panel's own TE pin (TLMM 77; factory
 						 * qcom,panel-te-source = <0>), so the interface
-						 * paces itself against the panel.  It has to be
-						 * selected from boot because the tear-check
-						 * registers are single-buffered and latch only
-						 * while VSYNC_COUNTER_EN is clear.
-						 *
-						 * "mdp_vsync_p" is the value the last working
-						 * configuration on this board used (2299 frames,
-						 * no timeouts).  "timer0" would select
-						 * DPU_VSYNC_SOURCE_WD_TIMER_0 instead, which arms
-						 * the watchdog timer from drm_mode_vrefresh() --
-						 * and that reports 184 Hz for this mode, because
-						 * msm_dsi derives the link rate from a synthetic
-						 * 627.126 MHz mode->clock.
+						 * paces itself against the panel.  It must be
+						 * selected from boot: the tear-check registers are
+						 * single-buffered and latch only while
+						 * VSYNC_COUNTER_EN is clear.  mdp_vsync_p is the
+						 * working source; timer0 would arm
+						 * DPU_VSYNC_SOURCE_WD_TIMER_0 from
+						 * drm_mode_vrefresh() (184 Hz for this mode).
 						 */
 						qcom,te-source = "mdp_vsync_p";
 					};
@@ -172,12 +162,10 @@
 
 			/*
 			 * The panel must stay a child of the DSI controller:
-			 * mipi_dsi_host_register() enumerates the bus with
-			 * for_each_available_child_of_node(dsi_node) and creates one
-			 * mipi_dsi_device per child that has a "reg" property. At the root
-			 * no device is created, the panel driver never probes, the DSI host
-			 * never registers as a component and DRM master waits forever -- no
-			 * /dev/dri, with no error reported anywhere.
+			 * mipi_dsi_host_register() creates one mipi_dsi_device per child with a
+			 * "reg" property.  At the root no device is created, the panel never
+			 * probes and DRM master waits forever -- no /dev/dri, with no error
+			 * anywhere.
 			 */
 			panel: panel@0 {
 				compatible = "meizu,m2582-vtdr6130a";

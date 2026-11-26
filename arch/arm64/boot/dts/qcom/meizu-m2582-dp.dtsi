@@ -46,13 +46,11 @@
 		compatible = "qcom,tuna-dp";
 
 		/*
-		 * The five windows the vendor names dp_ahb..dp_p1
-		 * (live-fdt.dts:33596-33597). Seven of its twelve entries are not
-		 * listed on purpose: dp_phy/dp_ln_tx0/dp_ln_tx1/dp_pll/usb3_dp_com
-		 * all live inside the combo PHY's own window (tuna-usb.dtsi:191) and
-		 * hdcp_physical/gdsc have no mainline counterpart. Mainline maps only
-		 * the first four (dp_display.c:1090-1125) and no reg-names, which
-		 * the binding does not allow anyway (dp-controller.yaml:351).
+		 * The five windows the vendor names dp_ahb..dp_p1.  Seven of its twelve
+		 * entries are not listed: dp_phy/dp_ln_tx0/dp_ln_tx1/dp_pll/usb3_dp_com
+		 * live inside the combo PHY's own window (tuna-usb.dtsi) and
+		 * hdcp_physical/gdsc have no mainline counterpart.  Mainline maps only the
+		 * first four and no reg-names, which the binding does not allow.
 		 */
 		reg = <0 0x0af54000 0 0x104>,	/* dp_ahb */
 		      <0 0x0af54200 0 0x0c0>,	/* dp_aux */
@@ -99,12 +97,10 @@
 
 		/*
 		 * Optional to probe but not to behave correctly: without a table
-		 * dev_pm_opp_set_rate() is a no-op (dp_ctrl.c:2736-2739) and the
-		 * MMCX vote never follows the link rate. The four rates are the DP
-		 * link rates; the corners are the ones this board's rpmhpd table
-		 * actually defines (tuna.dtsi:676-683) -- the factory tree states
-		 * no levels at all and sm8650's low_svs_d1 corner does not exist
-		 * here.
+		 * dev_pm_opp_set_rate() is a no-op and the MMCX vote never follows the link
+		 * rate.  The four rates are the DP link rates; the corners are the ones
+		 * this board's rpmhpd table defines -- the factory states no levels and
+		 * sm8650's low_svs_d1 corner does not exist here.
 		 */
 		operating-points-v2 = <&dp_opp_table>;
 

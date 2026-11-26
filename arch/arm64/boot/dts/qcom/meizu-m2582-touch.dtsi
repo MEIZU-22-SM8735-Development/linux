@@ -1,54 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Touchscreen -- Meizu 22 (M2582 / SM8735)
- *
- * The part is a Synaptics TCM controller on SPI, not the ST FTS on I2C that an
- * earlier attempt assumed.  Three independent sources say so, and they agree:
- *
- *  - the phone's runtime device tree (artifacts/meizu22/android-live-ON/
- *    live-fdt.dts): spi@a90000 with a child at chip select 0 whose compatible
- *    is "synaptics,tcm-spi";
- *  - the running Android stack (artifacts/meizu22/android-peripherals-runtime
- *    .txt): /sys/bus/spi/devices/spi4.0/of_node/compatible is that same string
- *    and the driver bound to it is synaptics_tcm2_ts;
- *  - the vendor kernel log of that boot: syna_tcm_* messages, and none from
- *    any other touch driver.
- *
- * The overlay that selects it is the one for this board id (board-id <0x0b 1>,
- * meizu,board-id <2 5>), and it explicitly disables the ST node -- which is why
- * the ST part looked plausible: it is in the tree, it is just turned off, on a
- * different board variant.
- *
- * The bus is SE4 of QUPV3 wrapper 1, and it comes out as SPI.  That is not luck
- * and not something this driver can pick: the QUPV3 serial engine's protocol is
- * a property of the SE firmware, readable in GENI_FW_REVISION and decoded by
- * geni_se_read_proto(); the driver only reads it.  XBL loads that firmware from
- * the separate qupfw partition for every SE before any OS runs, and Android
- * relies on exactly the same arrangement.  Mainline does have a loader
- * (geni_load_se_firmware(), gated on a firmware-name property) but the SPI, I2C
- * and UART drivers never call it.
- *
- * Pads: gpio16..19 as qup1_se4_l0..l3 (miso, mosi, clk, cs) -- the numbers
- * tuna-i2c.dtsi's header table already recorded for SE4.  An earlier version of
- * the touch node claimed gpio36/37 for them; those belong to SE11.
- *
- * The reset line and the interrupt are gpio189 and gpio176, both from the
- * runtime tree (the interrupt there is <&tlmm 0xb0 0x2008>, i.e. level low).
- *
- * mainline has no TCM driver yet -- this tree carries a ported one; see
- * drivers/input/touchscreen/synaptics_tcm*.c.
- *
- * DMA: this bus cannot work without it.  The serial engine reports
- * FIFO_IF_DISABLE in its GENI_IF_DISABLE_RO register, so spi-geni's fallback to
- * FIFO mode programs an interface the hardware does not have, and the first
- * transfer then times out -- measured on the board, not inferred: "FIFO mode
- * disabled, but couldn't get DMA, fall back to FIFO mode", then two
- * "SPI transfer timed out" and a -110 identify failure.  The three cells are
- * the vendor's own, decoded from its dmas = <&gpi_dma1 0 4 1 0x40 2> on this
- * node (live-fdt.dts:20814): channel (0 tx, 1 rx), the serial engine's index
- * inside the wrapper -- 4, which is SE4 -- and the protocol, which mainline
- * spells QCOM_GPI_SPI.  The provider, its channel mask and the wrapper's iommu
- * stream are in tuna.dtsi.
+ * Touchscreen -- Meizu 22 (M2582 / SM8735): a Synaptics TCM controller on
+ * SPI (SE4 of QUPV3 wrapper 1), not the ST FTS on I2C the shared SoC file
+ * assumes.  The runtime tree has spi@a90000 with "synaptics,tcm-spi", and
+ * the vendor binds synaptics_tcm2_ts to it.  Pads gpio16..19, reset gpio189,
+ * interrupt gpio176 (level low).  DMA is mandatory (the SE reports
+ * FIFO_IF_DISABLE); the dmas cells are the vendor's <&gpi_dma1 0 4 1 0x40 2>.
  */
 
 #include <dt-bindings/dma/qcom-gpi.h>

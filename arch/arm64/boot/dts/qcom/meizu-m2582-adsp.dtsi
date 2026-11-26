@@ -2,17 +2,10 @@
 /*
  * M2582: the ADSP, and the charger/Type-C services that live on it.
  *
- * On this platform the battery is not on SPMI and not on the PMIC's ADC.  The
- * charge state, the current and the fuel gauge are computed by the firmware
- * running on the ADSP, and the AP reaches them over the PMIC GLINK service on
- * the ADSP's glink edge ("tms/servreg", "msm/adsp/charger_pd" -- the factory
- * tree names it as the protection domain of its qcom,qti-pmic-glink node).
- * So the ADSP has to be running before any of that exists, which is the only
- * reason this file covers both.
- *
- * The ADSP itself is declared in tuna.dtsi; what is board-specific is the two
- * ARC level rails its low power island domains sit on, the region it is
- * authenticated into, and where its firmware is.
+ * The battery is not on SPMI or the PMIC ADC: charge state, current and
+ * fuel gauge are computed by ADSP firmware and reached over PMIC GLINK
+ * ("tms/servreg", "msm/adsp/charger_pd").  The ADSP must therefore run
+ * first, which is why one file covers both.
  */
 
 &remoteproc_adsp {
@@ -22,13 +15,11 @@
 	m2582,feature = "adsp";
 
 	/*
-	 * The phone's own firmware, taken from the modem partition's image/
-	 * directory: adsp.mdt with its 53 segments and adsp_dtb.mdt with its
-	 * three.  It is on the persistent root rather than in the initramfs, so
-	 * the 20 MB never has to be reflashed -- which is also why auto_boot is
-	 * off in the driver's table for this SoC: the node probes at boot, but
-	 * nothing is loaded until userspace asks, by which time /lib/firmware is
-	 * there.
+	 * The phone's own firmware, from the modem partition's image/ directory:
+	 * adsp.mdt with its 53 segments and adsp_dtb.mdt with its three.  It lives
+	 * on the persistent root rather than in the initramfs, so the 20 MB never
+	 * has to be reflashed; auto_boot is off in the driver's table for this SoC
+	 * because userspace asks only once /lib/firmware is mounted.
 	 */
 	firmware-name = "qcom/tuna/adsp.mdt", "qcom/tuna/adsp_dtb.mdt";
 
@@ -62,21 +53,12 @@
 		#size-cells = <0>;
 
 		/*
-		 * The only connector on this board, and the anchor of the DP HPD
-		 * chain. The ADSP's altmode service allocates a DRM bridge on this
-		 * node (pmic_glink_altmode.c:619) and notifies it when it sees a
-		 * DP sink (:376); the combo PHY's port@0 links to port@1 here, so
-		 * drm_aux_bridge_probe() (aux-bridge.c:121) finds that bridge and
-		 * the DP driver, whose next_bridge is the PHY's aux bridge
-		 * (dp_display.c:1026), finally gets HPD. Port@0 has no consumer
-		 * under mainline (USB_ROLE_SWITCH is off) but the usb-connector
-		 * binding requires it (usb-connector.yaml:210-211); port@2 (SBU)
-		 * is deliberately absent, this board has no SBU mux the kernel can
-		 * drive.
-		 *
-		 * This node is a child of pmic-glink, so it exists only when that
-		 * node does -- a DP bring-up boot needs the "battery" feature as
-		 * well as "dp" and the ADSP behind both.
+		 * The only connector on this board, and the anchor of the DP HPD chain:
+		 * the ADSP altmode service allocates a DRM bridge on this node and
+		 * notifies it when it sees a DP sink, the combo PHY's port@0 links to
+		 * port@1 here, and the DP driver's next_bridge is the PHY's aux bridge.
+		 * port@2 (SBU) is absent, there is no SBU mux.  This node is a child of
+		 * pmic-glink, so a DP boot needs the "battery" feature as well.
 		 */
 		connector@0 {
 			compatible = "usb-c-connector";

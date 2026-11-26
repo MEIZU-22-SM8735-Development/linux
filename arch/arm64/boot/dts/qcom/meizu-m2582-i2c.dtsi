@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Meizu 22 (M2582) -- QUPV3 wrap 2 I2C controllers (0x8c0000).
- *
- * The qup-core interconnect vote (MASTER_QUP_CORE_2 -> SLAVE_QUP_CORE_2) is
- * required to ungate the wrap-2 core clock before the first register transfer.
- * SE8 (i2c8 @0x880000) reports FIFO_IF_DISABLE and requires gpi_dma2.
- * On hw_version 6, SE8 carries camera EEPROM/sensor (0x50/0x36), SE9 carries
- * et5907 (0x35) + 0x77, SE10 (gpio56/57) is owned by ADSP, and SE11 carries
- * et5907 (0x35) + aw20054 (0x3a).
+ * Meizu 22 (M2582) -- QUPV3 wrap 2 I2C controllers (0x8c0000).  The
+ * qup-core interconnect vote (MASTER_QUP_CORE_2 -> SLAVE_QUP_CORE_2)
+ * ungates the wrap-2 core clock before the first register transfer.  SE8
+ * (i2c8 @0x880000) reports FIFO_IF_DISABLE and needs gpi_dma2; SE10
+ * (gpio56/57) belongs to the ADSP.  On hw_version 6: SE8 camera EEPROM
+ * (0x50/0x36), SE9 et5907 (0x35) + 0x77, SE11 et5907 (0x35) + aw20054.
  */
-
 #include <dt-bindings/dma/qcom-gpi.h>
 
 &qupv3_2 {

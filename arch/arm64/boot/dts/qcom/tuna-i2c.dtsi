@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Meizu 22 (M2582) -- QUPV3 wrap 1 I2C controllers (0xac0000).
- *
- * SE1 (0xa84000) and SE6 (0xa98000) are not mapped to the application
- * processor (reading their windows raises a synchronous external abort) and
- * must remain disabled. Every instance declares both "se" and "core" clocks
- * as well as the qup-core interconnect vote so the wrap-1 core clock stays
- * ungated across transfers.
+ * Meizu 22 (M2582) -- QUPV3 wrap 1 I2C controllers (0xac0000).  SE1
+ * (0xa84000) and SE6 (0xa98000) are not mapped to the application
+ * processor (reading their windows raises a synchronous external abort)
+ * and must stay disabled.  Every instance declares both "se" and "core"
+ * clocks plus the qup-core interconnect vote so the wrap-1 core clock
+ * stays ungated across transfers.
  */
 
 #include <dt-bindings/dma/qcom-gpi.h>

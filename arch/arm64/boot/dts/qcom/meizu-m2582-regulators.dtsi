@@ -2,23 +2,12 @@
 
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 /*
- * Meizu 22 (M2582) -- PMXR2230 regulators through the upstream RPMh driver.
- *
- * The rails the PMXR2230 owns live here rather than in
- * qcom-tuna-boot-regulator, which qcom-rpmh-regulator replaces. Layout
- * follows upstream (qcom/eliza-mtp.dts): one sibling node per PMIC under
- * &apps_rsc, each with its own qcom,pmic-id. The driver builds each resource
- * name from that id and the rail index and resolves it in the firmware
- * command DB, so no address is hard-coded. Voltages are the values the
- * private driver already requested.
- *
- * Every rail is always-on, not merely boot-on: boot-on only keeps a rail up
- * at startup, and regulator_init_complete() still switches off one with
- * use_count zero about 31 s in -- which took USB down, since ldob3, ldob5,
- * ldob8 and ldob19 are the PHY, UFS and panel rails.
- *
- * No vdd-*-supply yet: the core tolerates a named supply the tree does not
- * provide, but not a rail whose parent cannot be resolved.
+ * Meizu 22 (M2582) -- PMXR2230 regulators through the upstream RPMh
+ * driver.  One node per PMIC under &apps_rsc with its own qcom,pmic-id;
+ * the resource name is built from that id and the rail index and resolved
+ * in the firmware command DB, so no address is hard-coded.  Every rail is
+ * always-on, not boot-on: boot-on only keeps it up at startup and the core
+ * switches an unused rail off about 31 s in (which took USB down).
  */
 &apps_rsc {
 	regulators-0 {
