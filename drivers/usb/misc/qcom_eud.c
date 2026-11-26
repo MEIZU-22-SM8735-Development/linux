@@ -141,8 +141,7 @@ static void usb_attach_detach(struct eud_chip *chip)
 	reg = readl(chip->base + EUD_REG_CTL_OUT_1);
 	chip->usb_attached = reg & EUD_INT_SAFE_MODE;
 	extcon_set_state_sync(chip->extcon, EXTCON_USB, chip->usb_attached);
-	extcon_set_state_sync(chip->extcon, EXTCON_CHG_USB_SDP,
-				 chip->usb_attached);
+	extcon_set_state_sync(chip->extcon, EXTCON_CHG_USB_SDP, chip->usb_attached);
 }
 
 static void pet_eud(struct eud_chip *chip)
@@ -264,8 +263,11 @@ static int eud_probe(struct platform_device *pdev)
 
 	enable_irq_wake(chip->irq);
 
-	/* Match the factory driver: inherit a secure EUD state left by the
-	 * bootloader, but do not enable the block from Linux by default. */
+	/*
+	 * The factory driver inherits a secure EUD state left by the
+	 * bootloader but never enables the block from Linux on its own;
+	 * do the same.
+	 */
 	if (eud_hw_enabled(chip)) {
 		writel(EUD_ENABLE, chip->base + EUD_REG_CSR_EUD_EN);
 		writel(EUD_INT_VBUS | EUD_INT_SAFE_MODE,

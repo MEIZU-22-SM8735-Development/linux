@@ -70,17 +70,12 @@ static int dwc3_ep0_start_trans(struct dwc3_ep *dep)
 
 	if (dep->flags & DWC3_EP_TRANSFER_STARTED) {
 		/*
-		 * M2582: returning here without queueing a TRB is silent, and it is
-		 * how EP0 ends up permanently unarmed: the first
-		 * dwc3_ep0_out_start() at gadget start sets
-		 * DWC3_EP_TRANSFER_STARTED, a USB reset then discards that queued
-		 * TRB, and every later re-arm quietly does nothing because the flag
-		 * is still set. dwc3_stop_active_transfers() starts its loop at epnum
-		 * 2, so nothing ever clears it for EP0. The result is a core that
-		 * never raises XferNotReady(Setup), no endpoint events at all, and
-		 * SET_ADDRESS going unanswered.
-		 *
-		 * Clear the stale flag and queue the TRB for real.
+		 * M2582: clear the stale flag and queue the TRB for real.
+		 * dwc3_ep0_out_start() sets DWC3_EP_TRANSFER_STARTED at gadget
+		 * start, a USB reset then discards that TRB while the flag stays
+		 * set, and dwc3_stop_active_transfers() starts at epnum 2 so
+		 * nothing clears it for EP0. Every later re-arm then returns
+		 * silently, which leaves EP0 unarmed for good.
 		 */
 		dep->flags &= ~DWC3_EP_TRANSFER_STARTED;
 	}
@@ -1218,16 +1213,12 @@ void dwc3_ep0_interrupt(struct dwc3 *dwc,
 	struct dwc3_ep	*dep = dwc->eps[event->endpoint_number];
 	u8		cmd;
 	/*
-	 * M2582: this core reports endpoint events whose type does not appear in
-	 * dwc3_event_depevt.endpoint_event (bits [9:6]) -- that field reads 0, the
-	 * reserved value, for every EP0 event, so the switch below always falls
-	 * through to default and EP0's state machine never advances (no
-	 * XferNotReady, no setup inspection, no answer to SET_ADDRESS). The device
-	 * events from the same core do carry valid codes, but in bits [11:8]
-	 * instead of [7:1].
-	 *
-	 * So when the standard field is the reserved 0, try the same 4-bit field
-	 * one byte higher and use it if it is a valid endpoint event code.
+	 * M2582: this core reports endpoint event types in bits [11:8] rather
+	 * than the standard dwc3_event_depevt.endpoint_event field (bits [9:6]),
+	 * which reads the reserved value 0 for every EP0 event. The switch below
+	 * would then always take default and EP0's state machine would never
+	 * advance. So when the standard field is 0, try the same 4-bit field one
+	 * byte higher and use it if it is a valid endpoint event code.
 	 */
 	u32 evt = event->endpoint_event;
 

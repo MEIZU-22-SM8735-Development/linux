@@ -3033,13 +3033,11 @@ int msm_ep_update_ops(struct usb_ep *ep)
 
 	(*new_ep_ops) = (*ep->ops);
 	/*
-	 * Do not take over .queue: dwc3_msm_ep_queue() hands every non-EBC
-	 * endpoint to the DBM, which builds TRBs in the DBM's own format
-	 * (DBM_TRB_BIT | DBM_TRB_DMA | DBM_TRB_EP_NUM) and issues STARTTRANSFER
-	 * against them, so the core is handed TRBs it cannot use. Leaving .queue
-	 * alone keeps the stock dwc3_gadget_ep_queue(), which does not depend on
-	 * the DBM at all. Only .enable is still overridden; that path does not
-	 * touch the DBM.
+	 * Do not take over .queue: dwc3_msm_ep_queue() would hand every non-EBC
+	 * endpoint to the DBM, which builds TRBs in its own format
+	 * (DBM_TRB_BIT | DBM_TRB_DMA | DBM_TRB_EP_NUM) that the core cannot use.
+	 * The stock dwc3_gadget_ep_queue() does not depend on the DBM. Only
+	 * .enable is overridden, and that path does not touch the DBM.
 	 */
 	new_ep_ops->enable = dwc3_msm_ep_enable;
 
@@ -3600,18 +3598,11 @@ static void dwc3_msm_block_reset(struct dwc3_msm *mdwc, bool core_reset)
 	msm_dbm_write_reg_field(mdwc, DBM_SOFT_RESET, DBM_SFT_RST_MASK, 0);
 
 	/*
-	 * M2582: clear any stale DBM event-buffer configuration left behind by the
-	 * bootloader before enabling DBM.
-	 *
-	 * dbm_event_buffer_config() -- which the SNPS UDC calls on initialisation to
-	 * point the DBM at the core's event buffer -- starts with
-	 *   if (msm_dbm_read_reg(mdwc, DBM_GEVNTSIZ)) return 0;
-	 * i.e. it does nothing if anything is already programmed. The bootloader
-	 * runs USB itself for fastboot, so DBM_GEVNTSIZ is non-zero at handover, the
-	 * reprogramming is skipped, and the DBM keeps delivering events into a
-	 * buffer that Linux does not own. The core's own event buffer then reads as
-	 * all zeros, which is exactly the observed "unknown endpoint event 0" flood
-	 * and the resulting failure to answer SET_ADDRESS.
+	 * M2582: clear the DBM event-buffer configuration the bootloader's
+	 * fastboot session left behind. dbm_event_buffer_config() returns early
+	 * when DBM_GEVNTSIZ is already non-zero, so the DBM would keep delivering
+	 * events into a buffer Linux does not own while the core's own event
+	 * buffer reads as zeros ("unknown endpoint event 0").
 	 */
 	if (mdwc->dbm_reg_table) {
 		msm_dbm_write_reg(mdwc, DBM_GEVNTSIZ, 0);
@@ -3620,28 +3611,10 @@ static void dwc3_msm_block_reset(struct dwc3_msm *mdwc, bool core_reset)
 	}
 
 	/*
-	 * M2582: deliberately do NOT enable the DBM.
-	 *
-	 * With QSCRATCH_GENERAL_CFG.DBM_EN set the core hands every endpoint event
-	 * to the DBM, and this driver routes every non-EBC endpoint through
-	 * __dwc3_msm_dbm_ep_queue(). But the DBM registers do not respond on this
-	 * part: programming the event buffer and reading it straight back gives
-	 *
-	 *   dbm_evt_cfg addr=80907000/00000000 size=4096
-	 *   dbm readback addr=00000000/00000000 siz=00000000
-	 *
-	 * so the DBM has no event buffer at all, events are dropped, the core's own
-	 * buffer stays empty, and every event the driver reads looks like
-	 * "unknown endpoint event 0". That in turn means EP0 never answers the
-	 * host's SET_ADDRESS (error -71). Bypassing the DBM lets the core use the
-	 * event buffers that dwc3_event_buffers_setup() already programmed.
-	 */
-	/*
-	 * Enable the DBM, as the vendor driver does. The stale configuration the
-	 * bootloader's fastboot session left behind, cleared just above, is what
-	 * previously made the block look dead. Enable it before anything
-	 * programs its event buffer, so that dbm_event_buffer_config() points it
-	 * at the buffer dwc3_event_buffers_setup() allocated.
+	 * Enable the DBM as the vendor driver does, and do it before anything
+	 * programs its event buffer so that dbm_event_buffer_config() points it
+	 * at the buffer dwc3_event_buffers_setup() allocated. The block only
+	 * looked dead while it still carried the bootloader's configuration.
 	 */
 	dwc3_msm_write_reg_field(mdwc->base, QSCRATCH_GENERAL_CFG,
 		DBM_EN_MASK, 0x1);
@@ -4227,7 +4200,7 @@ static int dwc3_msm_suspend(struct dwc3_msm *mdwc, bool force_power_collapse)
 	if (mdwc->dwc3)
 		dwc = platform_get_drvdata(mdwc->dwc3);
 #ifdef OPLUS_FEATURE_CHG_BASIC
-	if(dwc)
+	if (dwc)
 		dwc->revision = DWC31_REVISION_200A;
 #endif
 
@@ -5226,12 +5199,12 @@ static int dwc3_msm_usb_role_switch_set_role(struct usb_role_switch *sw, enum us
 	unsigned int timeout = 100;
 	s64 ms;
 
-	if(((cur_role == USB_ROLE_NONE) && (role == USB_ROLE_HOST)) ||
-	   ((cur_role == USB_ROLE_NONE) && (role == USB_ROLE_DEVICE))) {
+	if (((cur_role == USB_ROLE_NONE) && (role == USB_ROLE_HOST)) ||
+	    ((cur_role == USB_ROLE_NONE) && (role == USB_ROLE_DEVICE))) {
 		start = ktime_get();
 	}
-	if(((cur_role == USB_ROLE_DEVICE) && (role == USB_ROLE_HOST)) ||
-	  ((cur_role == USB_ROLE_HOST) && (role == USB_ROLE_DEVICE))) {
+	if (((cur_role == USB_ROLE_DEVICE) && (role == USB_ROLE_HOST)) ||
+	    ((cur_role == USB_ROLE_HOST) && (role == USB_ROLE_DEVICE))) {
 		end = ktime_get();
 		ms = ktime_to_ms(ktime_sub(end, start));
 		if (ms <= (s64)timeout) {
@@ -5951,19 +5924,11 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 {
 	/*
 	 * M2582: of_platform_populate() must run exactly once, ever.
-	 *
-	 * This function is called from dwc3_otg_sm_work(), which is rescheduled
-	 * after a failure, and five of its failure paths jump to the depopulate
-	 * label, which calls of_platform_depopulate(). Several of those paths leave
-	 * mdwc->dwc3 NULL, so the next iteration populated again: the
-	 * populate/depopulate cycle repeats. That chews through device_node
-	 * references until a node is freed and its memory reused, after which the
-	 * uevent raised while adding a child device walks the stale property list
-	 * and oopses in __pi_strcmp with x8 = 0101010101010101. It is intermittent
-	 * because it depends on how many cycles happen to occur first.
-	 *
-	 * So record that we populated, never populate twice, and return the first
-	 * result on every later call.
+	 * dwc3_otg_sm_work() re-runs this after a failure and the failure paths
+	 * leave mdwc->dwc3 NULL, so the populate/depopulate cycle repeats until
+	 * a freed device_node gets reused and the child device's uevent walks a
+	 * stale property list (oops in __pi_strcmp). Record that we populated
+	 * and return the first result on later calls.
 	 */
 	if (mdwc->dt_populated)
 		return mdwc->dt_populate_ret;
@@ -6014,21 +5979,11 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	mdwc->dwc3 = of_find_device_by_node(dwc3_node);
 	/*
 	 * M2582: point the DBM at the core's event buffer here, not lazily.
-	 *
-	 * QSCRATCH_GENERAL_CFG.DBM_EN is set by dwc3_msm_block_reset(), so from
-	 * that moment the core hands endpoint events to the DBM. But the only
-	 * place that programs the DBM's event buffer is
-	 * __dwc3_msm_dbm_ep_queue(), i.e. when a data endpoint first queues a
-	 * request -- and on this driver every non-EBC endpoint goes through that
-	 * DBM path. EP0 control transfers therefore need the DBM to be working
-	 * before enumeration can succeed, while the DBM can only be programmed
-	 * after enumeration succeeds. The result is a deadlock: the core's own
-	 * event buffer stays empty, the driver reads zeros, and every event looks
-	 * like "unknown endpoint event 0", so the host's SET_ADDRESS never gets an
-	 * answer (error -71).
-	 *
-	 * The core has just programmed GEVNTADR/GEVNTSIZ during its probe, so copy
-	 * those values into the DBM now and break the cycle.
+	 * DBM_EN is already set by dwc3_msm_block_reset(), but the only other
+	 * place that programs the DBM's event buffer is the data-endpoint queue
+	 * path, so EP0 would need the DBM working before enumeration while the
+	 * DBM could only be programmed after it. The core has just programmed
+	 * GEVNTADR/GEVNTSIZ, so copy those values in now.
 	 */
 	if (mdwc->dbm_reg_table) {
 		u32 evt_siz = dwc3_msm_read_reg(mdwc->base, DWC3_GEVNTSIZ(0));
@@ -6080,19 +6035,12 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 
 	/*
 	 * M2582: drain and reprogramme the event ring before anything binds.
-	 *
-	 * The bootloader runs USB itself for fastboot, so the core's event ring
-	 * still holds its events when Linux takes over. The first entries the
-	 * driver decodes are those stale ones (00000101, 00000201, 00003601,
-	 * 00004001), and once they are consumed the driver's read position no
-	 * longer lines up with the controller's write position: every later slot
-	 * reads zero, EP0 never sees its real events, and the host loops on
-	 * SET_ADDRESS with error -71 while the leftover 0x00009001 pattern is
-	 * decoded as an endless stream of reserved events.
-	 *
-	 * cleanup() zeroes the ring bookkeeping and masks the event interrupt;
-	 * setup() reprograms GEVNTADR/GEVNTSIZ and clears GEVNTCOUNT, so the two
-	 * sides start from the same place.
+	 * The bootloader ran USB for fastboot, so the event ring still holds its
+	 * events. Decoding those stale entries leaves our read position out of
+	 * step with the controller's write position and every later slot reads
+	 * zero, so EP0 never sees its real events (-71 on SET_ADDRESS).
+	 * cleanup() masks the interrupt and zeroes the ring bookkeeping,
+	 * setup() reprograms GEVNTADR/GEVNTSIZ and clears GEVNTCOUNT.
 	 */
 	dwc3_event_buffers_cleanup(dwc);
 	dwc3_event_buffers_setup(dwc);
@@ -6159,12 +6107,11 @@ static int dwc3_msm_parse_core_params(struct dwc3_msm *mdwc, struct device_node 
 	mdwc->core_irq = of_irq_get(dwc3_node, 0);
 
 	/*
-	 * M2582: this board drives its PHYs through the generic PHY framework
-	 * (the core node's "phys"/"phy-names"), so the vendor's legacy usb-phy
-	 * lookup has nothing to find and used to fail the probe outright. The
-	 * driver only reads ->flags from these objects and calls the NULL-safe
-	 * usb_phy_notify_*() helpers, so substitute a harmless stand-in instead
-	 * of bailing out.
+	 * M2582: this board drives its PHYs through the generic PHY framework,
+	 * so the vendor's legacy usb-phy lookup finds nothing and used to fail
+	 * the probe. Only ->flags is read from these objects and the
+	 * usb_phy_notify_*() helpers are NULL-safe, so substitute a harmless
+	 * stand-in instead.
 	 */
 	phy_node = of_parse_phandle(dwc3_node, "usb-phy", 0);
 	mdwc->hs_phy = devm_usb_get_phy_by_node(mdwc->dev, phy_node, NULL);
@@ -6650,16 +6597,13 @@ err:
 	destroy_workqueue(mdwc->sm_usb_wq);
 	destroy_workqueue(mdwc->dwc3_wq);
 	usb_put_redriver(mdwc->redriver);
-		/*
+	/*
 	 * M2582: run the vendor's reset sequence before the DWC3 core (the
-	 * a600000.dwc3 child) is probed.
-	 *
-	 * mainline's dwc3-qcom never did this. dwc3_msm_block_reset(core_reset=true)
-	 * calls dwc3_msm_link_clk_reset(), which disables the four USB clocks,
-	 * asserts GCC_USB30_PRIM_BCR, deasserts it, waits 200 ns and re-enables the
-	 * clocks in a fixed order; it then soft-resets the DBM block and enables
-	 * DBM. A side effect that matters: the deassert path leaves all four clocks
-	 * enabled, so the core probe that follows runs with its clocks running.
+	 * a600000.dwc3 child) is probed. dwc3_msm_link_clk_reset() disables the
+	 * four USB clocks, asserts and deasserts GCC_USB30_PRIM_BCR, then
+	 * re-enables them in a fixed order -- leaving them running for the core
+	 * probe that follows. The DBM block is soft-reset and enabled right
+	 * after. mainline's dwc3-qcom has no equivalent.
 	 */
 	dwc3_msm_block_reset(mdwc, true);
 
@@ -7153,9 +7097,9 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 				DWC3_GUSB3PIPECTL_SUSPHY, 1);
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
-		if (mdwc->max_hw_supp_speed < USB_SPEED_SUPER_PLUS){
+		if (mdwc->max_hw_supp_speed < USB_SPEED_SUPER_PLUS) {
 			/* disable host gen2 */
-			if (mdwc->ss_phy->flags & PHY_HOST_MODE){
+			if (mdwc->ss_phy->flags & PHY_HOST_MODE) {
 				dwc3_msm_write_reg_field(mdwc->base, USB3_PRI_LINK_REGS_LLUCTL(0), FORCE_GEN1_MASK, 1);
 				val = dwc3_msm_read_reg_field(mdwc->base, USB3_PRI_LINK_REGS_LLUCTL(0), FORCE_GEN1_MASK);
 				dev_info(mdwc->dev, "Turn on host: FORCE_GEN1_MASK = %d", val);
@@ -7490,17 +7434,11 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 			pm_runtime_put_sync_suspend(mdwc->dev);
 			pm_runtime_disable(mdwc->dev);
 			/*
-			 * M2582: do not re-arm forever.
-			 *
-			 * dwc3_msm_core_init() calls of_platform_populate() and then
-			 * fails if the dwc3 core device did not probe. Re-arming the
-			 * work item on every failure means of_platform_populate()
-			 * runs again each round, and the repeated device creation
-			 * eventually leaves of_get_next_available_child() walking a
-			 * freed node -- which oopses in __pi_strcmp with
-			 * x8 = 0101010101010101. Cap the retries instead; the failure
-			 * is already reported through dbg_event and the device tree
-			 * stays intact.
+			 * M2582: do not re-arm forever. Every retry re-runs
+			 * of_platform_populate(), and repeated device creation
+			 * eventually leaves of_get_next_available_child() walking
+			 * a freed node (oops in __pi_strcmp). The failure is
+			 * already reported through dbg_event.
 			 */
 			if (++mdwc->core_init_retries > 3) {
 				work = false;

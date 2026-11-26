@@ -323,14 +323,12 @@ int dwc3_core_soft_reset(struct dwc3 *dwc)
 	/*
 	 * M2582: pulse GCTL.CORESOFTRESET before the DCTL reset.
 	 *
-	 * __dwc3_set_mode() only does this when current_dr_role is already set
-	 * AND the IP is DWC3/older-DWC31, so on this DWC_usb32 core with no role
-	 * established yet it never runs at all. Without it the core's internal
-	 * logic is not put back into a known state and DCTL.CSFTRST never
-	 * self-clears -- which is precisely the failure observed.
-	 *
-	 * This is the vendor's own sequence (set, wait for the internal clocks to
-	 * synchronise, clear), just moved to where the reset actually needs it.
+	 * __dwc3_set_mode() only does this once current_dr_role is set and the
+	 * IP is DWC3/older-DWC31, so it never runs on this DWC_usb32 core. The
+	 * internal logic is then left out of a known state and DCTL.CSFTRST
+	 * never self-clears. This is the vendor's sequence (set, wait for the
+	 * internal clocks to synchronise, clear), moved to where the reset
+	 * needs it.
 	 */
 	reg = dwc3_readl(dwc->regs, DWC3_GCTL);
 
@@ -1318,8 +1316,8 @@ static int dwc3_core_init(struct dwc3 *dwc)
 	/*
 	 * GUSB3PIPECTL0.SUSPHY must be clear for the SuperSpeed PHY to be
 	 * accessible: a suspended PHY answers reads with zeros and discards
-	 * writes, so nothing programmed into it takes. dwc3_phy_setup() clears
-	 * this bit before phy init, so something sets it again afterwards.
+	 * writes. dwc3_phy_setup() already clears this bit before phy init, so
+	 * something sets it again while the PHY is initialised.
 	 */
 	{
 		u32 r = dwc3_readl(dwc->regs, DWC3_GUSB3PIPECTL(0));
@@ -1334,11 +1332,9 @@ static int dwc3_core_init(struct dwc3 *dwc)
 	/*
 	 * M2582: power the PHYs on before the core soft reset. The USB3 QMP PHY
 	 * only starts its PIPE clock in phy_power_on(), and this core will not
-	 * complete DCTL.CSFTRST until that clock is toggling -- so the vendor
-	 * order (reset first, power_on afterwards) can never succeed on this
-	 * board. Verified with clk_summary: gcc_usb3_prim_phy_pipe_clk had
-	 * enable_cnt = 0 at the point of the reset. phy_power_on() is
-	 * reference-counted, so the later call is harmless.
+	 * complete DCTL.CSFTRST until that clock is toggling, so the vendor
+	 * order (reset first, power_on afterwards) cannot work here.
+	 * phy_power_on() is reference-counted, so the later call is harmless.
 	 */
 	ret = dwc3_phy_power_on(dwc);
 	if (ret)
@@ -1373,34 +1369,13 @@ static int dwc3_core_init(struct dwc3 *dwc)
 	}
 
 	/*
-	 * ENDXFER polling is available on version 3.10a and later of
-	 * the DWC_usb3 controller. It is NOT available in the
-	 * DWC_usb31 controller.
-	 */
-	/*
-	 * M2582: GUCTL2[14] ("RST_ACTBITLATER", the ENDXFER polling mode the
-	 * vendor glue's comment relies on) is only programmed when the core is
-	 * identified as a DWC_usb3 at 3.10a or later. If this core reports itself
-	 * as DWC_usb31/DWC_usb32 instead, the workaround is skipped and
-	 * ENDTRANSFER never completes -- which leaves an endpoint holding its
-	 * transfer resource and makes every later STARTTRANSFER come back as
-	 * DEPEVT_TRANSFER_NO_RESOURCE ("No resource for ep0out").
-	 */
-	/*
-	 * M2582: program GUCTL2[14] unconditionally.
-	 *
-	 * The version guard here (DWC3_VER_IS_WITHIN(DWC3, 310A, ANY)) is false on
-	 * this core: it identifies as ip=13105 with gsnpsid=0x33313130, so the
-	 * write was skipped and GUCTL2 read back as 0x00000000 with bit 14 clear.
-	 *
-	 * That bit is the ENDXFER polling mode ("RST_ACTBITLATER"). Without it the
-	 * EndTransfer command never completes, EP0 keeps holding the transfer
-	 * resource from the very first dwc3_ep0_out_start(), and every later
-	 * STARTTRANSFER is answered with DEPEVT_TRANSFER_NO_RESOURCE -- the
-	 * "No resource for ep0out" that stopped the setup TRB from ever being
-	 * queued. With it set, the ENDTRANSFER completes, the resource is
-	 * released, the setup TRB goes in, and the core raises
-	 * XferNotReady(Setup) as it should.
+	 * M2582: program GUCTL2[14] (RST_ACTBITLATER, the ENDXFER polling mode)
+	 * unconditionally. Upstream only sets it for DWC_usb3 3.10a and later,
+	 * but this core reports itself as a DWC_usb32 (ip=13105,
+	 * gsnpsid=0x33313130), so the write was skipped. Without the bit
+	 * ENDTRANSFER never completes and EP0 keeps holding its transfer
+	 * resource, so every later STARTTRANSFER returns
+	 * DEPEVT_TRANSFER_NO_RESOURCE.
 	 */
 	reg = dwc3_readl(dwc->regs, DWC3_GUCTL2);
 	reg |= DWC3_GUCTL2_RST_ACTBITLATER;

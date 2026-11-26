@@ -174,42 +174,32 @@ struct snps_eusb2_hsphy {
 	struct phy *repeater;
 
 	/*
-	 * M2582: the factory node has three regions, and the vendor's init calls
-	 * msm_eusb2_phy_power() before its register sequence -- a function that
-	 * writes eud_enable_reg, the second region. Map it so the same thing can
-	 * be done here; NULL when the device tree supplies only the first region,
-	 * which keeps every other platform working.
+	 * Factory node has three regions; the vendor's init writes the second one
+	 * (its eud_enable_reg) before running the register sequence. NULL when the
+	 * device tree supplies only the first region, which keeps other platforms
+	 * working.
 	 */
 	void __iomem *eud_enable;
 
 	const struct snps_eusb2_phy_drvdata *data;
 
 	/*
-	 * M2582: the vendor's eusb2 PHY applies a "parameter override" sequence
-	 * after the PHY is up. From disassembly of phy-msm-snps-eusb2.ko:
-	 *
-	 *     value  = seq[i]
-	 *     offset = seq[i + 1]
-	 *     writel(value, base + offset)
-	 *
-	 * i.e. the device tree list is (value, offset) pairs, and the factory node
-	 * carries <0x00 0x58>, which clears register 0x58. Without it the HS link
-	 * does not hold: DSTS drops from high speed (0x0) to full speed (0x1)
-	 * straight after CONNECT_DONE, the host gives up, and EP0 never sees a
+	 * The vendor's parameter-override sequence, from disassembly of
+	 * phy-msm-snps-eusb2.ko: the device tree list is (value, offset) pairs
+	 * written as writel(value, base + offset). The factory node carries
+	 * <0x00 0x58>, which clears register 0x58; without it the HS link drops
+	 * from high to full speed right after CONNECT_DONE and EP0 never sees a
 	 * setup packet.
 	 */
 	u32 *param_override_seq;
 	int param_override_seq_cnt;
 
 	/*
-	 * M2582: the vendor's eusb2 node has a third supply, vdd_refgen, feeding
-	 * the PHY's reference generator (measured in the factory device tree as
-	 * the PMXR2230 L2B rail, 0.88 V). Mainline's driver only knows "vdd" and
-	 * "vdda12", so this rail was never enabled -- and a dead reference
-	 * generator leaves the UTMI/data path without its clock while the PLL and
-	 * the link state machine keep working. That is exactly this board: RESET,
-	 * CONNECT_DONE and SUSPEND all arrive, but no packet ever reaches the
-	 * core. Requested optionally so other platforms are unaffected.
+	 * Third supply, vdd_refgen, feeding the PHY's reference generator (the
+	 * PMXR2230 L2B rail at 0.88 V in the factory DT). Mainline only knows
+	 * "vdd" and "vdda12"; without this rail the UTMI data path has no clock
+	 * while the PLL and link state machine keep working. Optional, so other
+	 * platforms are unaffected.
 	 */
 	struct regulator *vdd_refgen;
 };
@@ -224,13 +214,10 @@ static int snps_eusb2_hsphy_set_mode(struct phy *p, enum phy_mode mode, int subm
 }
 
 /*
- * M2582: this PHY's registers are 8-bit and a 32-bit read presents the byte
- * replicated four times (0x90 reads as 0x90909090, 0x02 as 0x02020202). A
- * plain writel() therefore does not produce the intended value: writing 0xc8
- * into the low byte leaves whatever the other three lanes held, and the
- * read-back shows 0x0c0c0c0c rather than 0xc8c8c8c8 -- the value appears
- * shifted by four. Write the byte replicated across all four lanes instead, so
- * the hardware sees the same thing in every lane.
+ * The register file is 8-bit wide and a 32-bit read presents the byte
+ * replicated across all four lanes (0x90 reads as 0x90909090). A plain
+ * writel() of 0xc8 leaves the other lanes untouched and reads back as
+ * 0x0c0c0c0c, so write the byte replicated in every lane instead.
  */
 static void snps_eusb2_hsphy_write_byte_rep(void __iomem *base, u32 offset, u8 val)
 {
@@ -238,12 +225,10 @@ static void snps_eusb2_hsphy_write_byte_rep(void __iomem *base, u32 offset, u8 v
 }
 
 /*
- * The vendor waits for each programming step to take effect before moving on:
- * after every register write it polls a specific bit until it reads back as
- * expected, and it also delays 43 ms after releasing UTMI POR. Mainline does
- * none of that -- it writes the whole sequence back to back and never confirms
- * anything -- which is consistent with an eUSB2 PLL that never locks even
- * though every value written matches the vendor's.
+ * The vendor waits for each programming step to take effect: after every write
+ * it polls a specific bit until it reads back as expected. Mainline writes the
+ * sequence back to back and never confirms anything, which is consistent with
+ * an eUSB2 PLL that never locks.
  */
 static int snps_eusb2_hsphy_poll(void __iomem *base, u32 offset, u32 mask, bool want_set,
 		      int tries)
@@ -273,34 +258,6 @@ static void snps_eusb2_hsphy_write_mask(void __iomem *base, u32 offset,
 
 	/* Ensure above write is completed */
 	readl_relaxed(base + offset);
-}
-
-static void __maybe_unused qcom_eusb2_default_parameters(struct snps_eusb2_hsphy *phy)
-{
-	/* default parameters: tx pre-emphasis */
-	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_9,
-				    PHY_CFG_TX_PREEMP_TUNE_MASK,
-				    FIELD_PREP(PHY_CFG_TX_PREEMP_TUNE_MASK, 0));
-
-	/* tx rise/fall time */
-	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_9,
-				    PHY_CFG_TX_RISE_TUNE_MASK,
-				    FIELD_PREP(PHY_CFG_TX_RISE_TUNE_MASK, 0x2));
-
-	/* source impedance adjustment */
-	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_9,
-				    PHY_CFG_TX_RES_TUNE_MASK,
-				    FIELD_PREP(PHY_CFG_TX_RES_TUNE_MASK, 0x1));
-
-	/* dc voltage level adjustement */
-	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_8,
-				    PHY_CFG_TX_HS_VREF_TUNE_MASK,
-				    FIELD_PREP(PHY_CFG_TX_HS_VREF_TUNE_MASK, 0x3));
-
-	/* transmitter HS crossover adjustement */
-	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_8,
-				    PHY_CFG_TX_HS_XV_TUNE_MASK,
-				    FIELD_PREP(PHY_CFG_TX_HS_XV_TUNE_MASK, 0x0));
 }
 
 struct snps_eusb2_ref_clk {
@@ -445,22 +402,12 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 	int ret, i;
 
 	/*
-	 * M2582: the vendor's eUSB2 sequence, transcribed instruction by
-	 * instruction from phy-msm-snps-eusb2.ko's msm_eusb2_phy_init() and
-	 * replayed verbatim, in order, before anything mainline does.
-	 *
-	 * Measurements that motivated this:
-	 *   - the register block is writable (0x54 went 0x42 -> 0x4b when we
-	 *     re-asserted PHY_ENABLE|RETENABLEN);
-	 *   - PLL_STATUS (0x14 bit 6) stays 0 through 1000 polls of 10 us, i.e.
-	 *     the PLL never locks;
-	 *   - our own sequence *clears* 0x58 (it reads 0x02 before init and 0x00
-	 *     after), while the vendor sets it to 0x02 at a specific point;
-	 *   - POWER_DOWN_CONTROL (0x40) and START_CONTROL (0x44) both read 0, so
-	 *     the PHY is never actually started.
-	 *
-	 * An unlocked PLL leaves the UTMI data path without a clock, which is
-	 * exactly this board: RESET/CONNECT_DONE arrive, no packet ever does.
+	 * The vendor's eUSB2 sequence, transcribed instruction by instruction
+	 * from phy-msm-snps-eusb2.ko's msm_eusb2_phy_init() and replayed in
+	 * order before anything mainline does. Its handshakes matter: mainline
+	 * skips them and leaves PLL_STATUS (0x14) bit 6 at 0 with
+	 * POWER_DOWN_CONTROL/START_CONTROL never set, i.e. a PHY that never
+	 * starts and a UTMI data path with no clock.
 	 */
 	{
 		u32 r;
@@ -473,20 +420,12 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 			writel_relaxed(1, phy->eud_enable);
 
 		/*
-		 * The vendor's first block, with its handshakes. After each write it
-		 * polls a specific bit until it reads back as expected, and it delays
-		 * 43 ms after releasing UTMI POR:
-		 *
-		 *   0x94 |= 2  -> poll bit 1 set
-		 *   0x50 |= 2  -> poll bit 1 set
+		 * The vendor's first block, each step confirmed before the next:
+		 *   0x94 |= 2, 0x50 |= 2 -> poll bit 1 set on each
 		 *   udelay(42950)
-		 *   0x54 |= 9  -> poll
+		 *   0x54 |= 9 -> poll
 		 *   0x130 |= 4 -> poll bit 2 set   (APB logic reset done)
-		 *   0x98 &= ~0x40 -> poll bit 6 clear
-		 *   0xb8 |= 1  -> poll bit 0 set
-		 *
-		 * Mainline skips every one of these, which is why its register writes
-		 * all look correct while the PLL never locks.
+		 *   0x98 &= ~0x40 -> poll bit 6 clear; 0xb8 |= 1 -> poll bit 0 set
 		 */
 		r = readl_relaxed(phy->base + 0x94) | 0x2;
 		writel_relaxed(r, phy->base + 0x94);
@@ -658,24 +597,11 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 				    VBUS_DET_EXT_SEL, VBUS_DET_EXT_SEL);
 
 	/*
-	 * M2582: the vendor's TX tuning registers are all ZERO on this board --
-	 * read straight off the running vendor stack through its debugfs:
-	 *
-	 *     /sys/kernel/debug/88e3000.hsphy/tx_pre_emphasis   = 0x00
-	 *     /sys/kernel/debug/88e3000.hsphy/tx_rise_fall_time = 0x00
-	 *     /sys/kernel/debug/88e3000.hsphy/tx_src_imp        = 0x00
-	 *     /sys/kernel/debug/88e3000.hsphy/tx_dc_vref        = 0x00
-	 *     /sys/kernel/debug/88e3000.hsphy/tx_xv             = 0x00
-	 *
-	 * mainline's qcom_eusb2_default_parameters() writes non-zero values for
-	 * three of those (rise/fall time 0x2, source impedance 0x1, DC vref 0x3),
-	 * which shape the high-speed transmit signal -- rise time, source
-	 * impedance and DC level. On this board that is a real deviation from a
-	 * known-working configuration and a plausible reason the link comes up and
-	 * then cannot carry a transfer.
-	 *
-	 * Zero them to match the vendor, keeping the writes in the same registers
-	 * rather than skipping the call so the intent is explicit.
+	 * The vendor's TX tuning registers are all zero on this board (its debugfs
+	 * reports tx_pre_emphasis, tx_rise_fall_time, tx_src_imp, tx_dc_vref and
+	 * tx_xv as 0x00). Mainline's defaults write non-zero rise/fall time,
+	 * source impedance and DC vref, which shape the high-speed transmit
+	 * signal; keep the writes explicit with zero values to match the vendor.
 	 */
 	snps_eusb2_hsphy_write_mask(phy->base, QCOM_USB_PHY_CFG_CTRL_9,
 				    PHY_CFG_TX_PREEMP_TUNE_MASK,
@@ -714,24 +640,17 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 				    CMN_CTRL_OVERRIDE_EN, 0);
 
 	/*
-	 * M2582: poll the eUSB2 PLL for lock.
-	 *
-	 * The vendor polls bit 6 of 0x14 for up to 1000 iterations after its
-	 * sequence. Nothing in mainline's driver ever checks it, which is why the
-	 * board looks healthy while the PHY is in fact unlocked: an unlocked PLL
-	 * leaves the UTMI data path without its clock, the link state machine
-	 * still reports RESET/CONNECT_DONE, and no packet ever reaches the core.
+	 * M2582: poll the eUSB2 PLL (bit 6 of 0x14) for lock. The vendor polls it
+	 * after its sequence, mainline never checks it, which is why the board
+	 * looks healthy while the PHY is unlocked: an unlocked PLL leaves the UTMI
+	 * data path without a clock while the link state machine still reports
+	 * RESET/CONNECT_DONE. Poll 500 ms so a slow-but-working PLL is not
+	 * mistaken for a dead one.
 	 */
 	{
 		int i;
 		u32 st;
 
-		/*
-		 * Poll far longer than the vendor does (500 ms rather than its 10 ms).
-		 * If a PLL with a marginal reference merely takes longer to lock, this
-		 * will wait it out; if 0x14 never moves at all, the PLL is not running
-		 * rather than merely slow.
-		 */
 		for (i = 0; i < 5000; i++) {
 			st = readl_relaxed(phy->base + 0x14);
 			if (st & BIT(6))
@@ -742,13 +661,9 @@ static int qcom_snps_eusb2_hsphy_init(struct phy *p)
 
 	/*
 	 * M2582: re-assert PHY_ENABLE and RETENABLEN (0x54 bits 0 and 3) now that
-	 * everything else is programmed.
-	 *
-	 * Mainline does set PHY_ENABLE|RETENABLEN early in this sequence, but the
-	 * post-init read-back of 0x54 is 0x42 -- bits 0 and 3 are gone. Without
-	 * PHY_ENABLE the eUSB2 PLL cannot lock (0x14 bit 6 stays 0), and without a
-	 * locked PLL the UTMI data path has no clock: the link state machine still
-	 * reports RESET and CONNECT_DONE while no packet ever reaches the core.
+	 * everything else is programmed. Mainline sets them early, but the post-init
+	 * read-back of 0x54 is 0x42 -- both bits are gone. Without PHY_ENABLE the
+	 * eUSB2 PLL cannot lock and the UTMI data path has no clock.
 	 */
 	{
 		u32 before = readl_relaxed(phy->base + 0x54);
@@ -793,18 +708,11 @@ static int snps_eusb2_hsphy_init(struct phy *p)
 
 	/*
 	 * M2582: open the TCSR USB2 clock-reference gate before touching the PHY.
-	 *
-	 * Our device tree feeds this PHY two fixed-clock stubs instead of the real
-	 * TCSR gate, on the theory (written into tuna.dtsi) that "the TCSR block is
-	 * closed to the non-secure kernel". That theory is wrong: the QMP combo
-	 * driver already pokes the same block successfully, which is how the SS
-	 * PHY's PLL ever locks. With the gate shut the eUSB2 register file does not
-	 * respond at all -- it reads back repeated-byte patterns such as 0x42424242
-	 * and 0x0c0c0c0c, which is what an unclocked block looks like -- and the
-	 * data path never comes up, which is exactly this board's symptom: link
-	 * state events arrive but no packet ever reaches the core.
-	 *
-	 * TCSR_USB2_CLKREF_EN is bit 0 of 0x1fbf004.
+	 * The QMP combo driver already pokes the same block, but this PHY's DT
+	 * feeds it fixed-clock stubs instead on the theory that TCSR is closed to
+	 * the non-secure kernel. Shut, the register file only reads back
+	 * repeated-byte patterns (0x42424242, 0x0c0c0c0c) and the data path never
+	 * comes up. TCSR_USB2_CLKREF_EN = bit 0 of 0x1fbf004.
 	 */
 	{
 		void __iomem *tcsr = ioremap(0x01fbf000, 0x20);
@@ -818,12 +726,9 @@ static int snps_eusb2_hsphy_init(struct phy *p)
 	}
 
 	/*
-	 * M2582: the reference-generator rail is left to the device tree; do NOT
-	 * switch it here.
-	 *
-	 * Enabling it at this point made the DWC3 core soft reset time out
-	 * (probe returned -110, "DWC3 controller soft reset failed"), so the rail
-	 * is instead left always-on from the device tree via regulator-always-on.
+	 * M2582: the reference-generator rail is left to the device tree as
+	 * regulator-always-on; enabling it here made the DWC3 core soft reset
+	 * time out (-110).
 	 */
 
 	ret = phy_init(phy->repeater);
@@ -839,16 +744,10 @@ static int snps_eusb2_hsphy_init(struct phy *p)
 	}
 
 	/*
-	 * M2582: the reset pulse stays -- it is required.
-	 *
-	 * Skipping it (preserving the bootloader's configuration instead) made the
-	 * board fail to come up at all, so the PHY does need a fresh start under
-	 * Linux. What matters is that everything the vendor programs AFTER the
-	 * reset must be replicated, in the vendor's order: the pre-init snapshot
-	 * shows PLL_STATUS (0x14) reading 0 once our sequence has run, i.e. the PLL
-	 * never locks, and an unlocked PLL leaves the UTMI data path without its
-	 * clock -- which is why the link state machine works but no packet ever
-	 * reaches the core.
+	 * M2582: the reset pulse stays -- it is required. Skipping it and
+	 * preserving the bootloader's configuration made the board fail to come up
+	 * at all, so the PHY does need a fresh start under Linux. Everything the
+	 * vendor programs after the reset is replayed below in the vendor's order.
 	 */
 	ret = reset_control_assert(phy->phy_reset);
 	if (ret) {

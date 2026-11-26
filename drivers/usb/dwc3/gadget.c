@@ -3049,26 +3049,13 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	/*
-	 * M2582: tell the UDC that VBUS is present.
-	 *
-	 * usb_udc_connect_control() only calls usb_gadget_connect() -- and only
-	 * that reaches dwc3_gadget_pullup(), the one place D+ gets asserted --
-	 * when udc->vbus is true. Nothing in this port ever sets it:
-	 *
-	 *   the mainline core path is otg_set_vbus(dwc->usb2_phy->otg, true),
-	 *   dwc->usb2_phy is the *legacy* usb_phy, and phy-snps-eusb2.c registers
-	 *   only the generic phy API, so that pointer is NULL.
-	 *
-	 * The vendor does not have this problem because its device tree gives the
-	 * controller an extcon, which reports VBUS from the PMIC:
-	 *
-	 *     dwc3 { extcon = <&...>; usb-role-switch; dr_mode = "otg"; ... }
-	 *
-	 * Without it the UDC stays "not attached" for the rest of the boot even
-	 * though the configfs bind succeeds.
-	 *
-	 * Setting it here is just in time: udc_bind_to_driver() calls udc_start()
-	 * (this function) and then usb_udc_connect_control() immediately after.
+	 * M2582: tell the UDC that VBUS is present. usb_udc_connect_control()
+	 * only reaches dwc3_gadget_pullup(), where D+ is asserted, when
+	 * udc->vbus is true, and nothing in this port sets it: the mainline
+	 * path uses dwc->usb2_phy->otg, the legacy usb_phy that phy-snps-eusb2.c
+	 * does not register. The vendor gets VBUS from a PMIC extcon that this
+	 * board's DT lacks; doing it here is in time, as udc_bind_to_driver()
+	 * calls this directly before usb_udc_connect_control().
 	 */
 	usb_udc_vbus_handler(dwc->gadget, true);
 
@@ -4331,16 +4318,12 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 	}
 
 	/*
-	 * M2582: INITIALIZE rather than MODIFY.
-	 *
-	 * Mainline uses MODIFY here on the assumption that EP0/EP1 were already
-	 * initialised by __dwc3_gadget_start(). On this core the USB reset
-	 * reclaims the endpoint resources, so MODIFY succeeds but leaves
-	 * dep->resource_index at 0 -- and the re-arm below then fails with
-	 * "No resource for ep0out" (-EINVAL from STARTTRANSFER), which is why no
-	 * setup TRB ever reaches the core and no XferNotReady(Setup) is ever
-	 * generated. INITIALIZE re-allocates the resource so resource_index is
-	 * valid again.
+	 * M2582: INITIALIZE rather than MODIFY. Mainline assumes EP0/EP1 were
+	 * already initialised by __dwc3_gadget_start(), but a USB reset makes
+	 * this core reclaim the endpoint resources: MODIFY succeeds and leaves
+	 * dep->resource_index at 0, so the re-arm below fails with "No resource
+	 * for ep0out" and no setup TRB ever reaches the core. INITIALIZE
+	 * re-allocates the resource.
 	 */
 	dep = dwc->eps[0];
 	ret = __dwc3_gadget_ep_enable(dep, DWC3_DEPCFG_ACTION_INIT);
@@ -4357,32 +4340,19 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 	}
 
 	/*
-	 * M2582: EP0 now has its resource back, so queue the setup TRB.
-	 *
+	 * M2582: EP0 has its resource back, so queue the setup TRB.
 	 * __dwc3_gadget_start() queues it once, but a USB reset discards it in
-	 * hardware while leaving ep0state at EP0_SETUP_PHASE -- so
-	 * dwc3_ep0_reset_state() (which only acts when the state is *not*
-	 * EP0_SETUP_PHASE, and only re-arms via stall_and_restart when the TRB
-	 * ring looks empty) never re-queues it, and re-arming from the reset
-	 * handler fails with "No resource for ep0out". The net effect was a core
-	 * with no setup TRB at all: EP0 never raised XferNotReady(Setup), no
-	 * endpoint event was ever generated (only device events), and
-	 * SET_ADDRESS went unanswered with error -71.
+	 * hardware while leaving ep0state at EP0_SETUP_PHASE, which keeps
+	 * dwc3_ep0_reset_state() from re-queuing it. Without a setup TRB EP0
+	 * never raises XferNotReady(Setup) and SET_ADDRESS goes unanswered.
 	 */
 	/*
 	 * M2582: clear GUSB3PIPECTL0.SUSPHY right here, at connect-done.
 	 *
-	 * Ground truth from the working vendor kernel shows this bit is the whole
-	 * difference for the SuperSpeed PHY:
-	 *
-	 *     vendor: GUSB3PIPECTL0 = 030c1002 (SUSPHY=0)  serdes=c0c0c0c0  write ACCEPTED
-	 *     ours:   GUSB3PIPECTL0 = 030e1002 (SUSPHY=1)  serdes=00000000  write DISCARDED
-	 *
-	 * A suspended PHY answers reads with zeros and throws writes away, which is
-	 * exactly our symptom and why the 165-entry table never took. Clearing it in
-	 * dwc3_core_init is not enough -- something sets it again before the link
-	 * trains, and the connect-done log still shows 030e1002. This is the last
-	 * point before training, so clear it here.
+	 * A suspended PHY answers reads with zeros and discards writes, which is
+	 * why the vendor's serdes table never took on this board. Clearing the
+	 * bit in dwc3_core_init is not enough -- something sets it again before
+	 * the link trains -- and connect-done is the last point before training.
 	 */
 	{
 		u32 susp = dwc3_readl(dwc->regs, DWC3_GUSB3PIPECTL(0));
@@ -4393,15 +4363,12 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 	}
 
 	/*
-	 * Deliberately no vendor-style post-connect PHY tuning here.
-	 *
-	 * The vendor performs two APB-mailbox writes at connect time (internal
-	 * register 5, 0xc0 then 0x00). Replicating that was tried and removed:
-	 * connect-done fires repeatedly within milliseconds during enumeration,
-	 * so the PHY was being reprogrammed while the host was talking to it,
-	 * and the link attached at high speed, dropped to full speed and
-	 * repeated. Every PHY register already matches the vendor's working
-	 * state without those writes.
+	 * Deliberately no vendor-style post-connect PHY tuning: its two
+	 * APB-mailbox writes were tried and removed because connect-done fires
+	 * repeatedly during enumeration, so the PHY was reprogrammed while the
+	 * host was talking to it and the link dropped from high to full speed.
+	 * Every PHY register already matches the vendor's working state without
+	 * them.
 	 */
 
 	/*
@@ -4419,12 +4386,10 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 
 		/*
 		 * Use stall-and-restart rather than a bare out_start: the first
-		 * STARTTRANSFER from __dwc3_gadget_start() allocated a transfer resource
-		 * that never completed, and the core holds it until an ENDTRANSFER (or
-		 * stall) releases it. Without that release every later STARTTRANSFER on
-		 * EP0 is answered with DEPEVT_TRANSFER_NO_RESOURCE -- which is exactly
-		 * the "No resource for ep0out" seen here -- so the setup TRB never gets
-		 * queued and no XferNotReady(Setup) is ever raised.
+		 * STARTTRANSFER allocated a transfer resource that never completed,
+		 * and the core holds it until an ENDTRANSFER or stall releases it,
+		 * so every later STARTTRANSFER on EP0 returns
+		 * DEPEVT_TRANSFER_NO_RESOURCE and the setup TRB is never queued.
 		 */
 		dwc3_ep0_stall_and_restart(dwc);
 	}
