@@ -1200,13 +1200,11 @@ static int qcom_smem_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * The hwlock is optional, but its absence is loud: without it,
-	 * concurrent heap allocation from two processors can corrupt SMEM.
-	 * It is also the only part of SMEM that needs a register outside the
-	 * SMEM region itself, so a board whose mutex block is unreachable can
-	 * still use SMEM read-mostly instead of losing the whole
-	 * remote-processor stack with it.  The Meizu 22 is such a board: its
-	 * mutex block hangs the AXI bus when a lock is taken.
+	 * The hwlock is optional: without it concurrent heap allocation from two
+	 * processors can corrupt SMEM, but it is the only part of SMEM that needs
+	 * a register outside the SMEM region.  A board whose mutex block is
+	 * unreachable can then still use SMEM read-mostly instead of losing the
+	 * whole remote-processor stack; on the Meizu 22 taking a lock hangs AXI.
 	 */
 	if (of_property_present(pdev->dev.of_node, "hwlocks")) {
 		hwlock_id = of_hwspin_lock_get_id(pdev->dev.of_node, 0);

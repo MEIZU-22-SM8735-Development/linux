@@ -586,11 +586,9 @@ static const struct of_device_id qcom_pdm_domains[] __maybe_unused = {
 	{ .compatible = "qcom,apq8084", .data = NULL, },
 	{ .compatible = "qcom,eliza", .data = sm8550_domains, },
 	/*
-	 * The Meizu 22's factory device tree names the ADSP charger domain
-	 * (qcom,protection-domain = "tms/servreg", "msm/adsp/charger_pd" on its
-	 * PMIC glink node), which is the domain set below; the ADSP also owns
-	 * the audio and sensor domains.  Without an entry here the mapper
-	 * prints "no support for the platform" and every PMIC service request
+	 * The Meizu 22's factory DT uses the sm8550 domain set: its PMIC glink
+	 * node asks for "msm/adsp/charger_pd", which is described below.  Without
+	 * an entry the mapper rejects the platform and every PMIC service request
 	 * times out.
 	 */
 	{ .compatible = "qcom,tuna", .data = sm8550_domains, },

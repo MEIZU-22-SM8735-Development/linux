@@ -229,44 +229,23 @@ static const struct qcom_ubwc_cfg_data sm8750_data = {
 };
 
 /*
- * SM8735 (tuna), taken from the factory device tree's mdss_mdp node -- the
- * configuration the vendor stack actually runs with:
- *
- *	qcom,sde-ubwc-version     = 0x50000001	(UBWC 5.0.1)
- *	qcom,sde-ubwc-static      = 1
- *	qcom,sde-ubwc-swizzle     = 6		(bank swizzle levels 2 and 3)
- *	qcom,sde-macrotile-mode   = 1
- *	qcom,sde-highest-bank-bit = <8 3>
- *
- * The last one is a (ddr type, value) list, not a single number: the vendor
- * driver walks it in pairs and takes element 1 of the matching entry
- * (sde_hw_catalog.c, "for (i = 0; i < props->counts[BANK_BIT]; i++)"), so the
- * value the hardware is programmed with is 3.  Mainline's msm_mdss writes
- * (highest_bank_bit - 13) into the same three bits, which is why 16 appears
- * below: it is the number that produces the vendor's 3.
- *
- * The GPU half is configured for real -- Mesa allocates UBWC buffers through
- * the encoder described here.
- *
- * Display decode is disabled by default pending an end-to-end scanout check.
- * Android's MDSS dump contains STATIC=0x103e and DEC_HW_VERSION=0x50000001;
- * the current mainline readback also has STATIC=0x103e, CTRL_2=4 and PRED=1.
- * Matching those words does not establish compatibility of the buffer layout.
+ * SM8735 (tuna), from the factory device tree's mdss_mdp node: UBWC 5.0.1,
+ * swizzle 6 (levels 2 and 3), macrotile mode, highest bank bit 3.  The vendor
+ * gives the bank bit as the (ddr type, value) list <8 3>; mainline's msm_mdss
+ * programs (highest_bank_bit - 13), hence 16 below.  The encoder half is live:
+ * Mesa allocates UBWC buffers through it.
  */
 static const struct qcom_ubwc_cfg_data tuna_data = {
 	.ubwc_enc_version = UBWC_5_0,
 	.ubwc_swizzle = UBWC_SWIZZLE_ENABLE_LVL2 | UBWC_SWIZZLE_ENABLE_LVL3,
 	/*
-	 * The earlier EGL window failure was a config/visual selection error,
-	 * not evidence that a825 cannot encode UBWC. Correct XRGB config matching
-	 * now produces compressed BOs with correct shader and detiled readback.
-	 * Keep the default off until the same verified BO passes DPU scanout;
-	 * m2582.features=ubwcprobe permits that controlled display experiment.
+	 * Decode stays off until a UBWC-encoded buffer passes a DPU scanout
+	 * check; matching the vendor's STATIC/DEC_HW_VERSION readback does not
+	 * prove the buffer layouts are compatible.
 	 */
 	.ubwc_dec_version = 0,
 	.ubwc_bank_spread = true,
 	.highest_bank_bit = 16,	/* vendor encodes 3; mainline writes hbb - 13 */
-	/* Factory STATIC bit12; leave unchanged for the buffer-layout test. */
 	.macrotile_mode = true,
 };
 

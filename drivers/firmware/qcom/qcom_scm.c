@@ -701,18 +701,12 @@ int qcom_scm_pas_init_image(u32 pas_id, const void *metadata, size_t size,
 	 */
 	mdata_buf = dma_alloc_coherent(__scm->dev, size, &mdata_phys,
 				       GFP_KERNEL);
-	if (!mdata_buf) {
-		dev_err(__scm->dev, "m2582_pas_init: pas=0x%x size=%zu dma_alloc_coherent NULL\n",
-			pas_id, size);
+	if (!mdata_buf)
 		return -ENOMEM;
-	}
 
 	memcpy(mdata_buf, metadata, size);
 
-	res.result[0] = 0;
 	ret = __qcom_scm_pas_init_image(pas_id, mdata_phys, &res);
-	dev_info(__scm->dev, "m2582_pas_init: pas=0x%x size=%zu phys=%pad ret=%d res0=0x%llx\n",
-		 pas_id, size, &mdata_phys, ret, res.result[0]);
 	if (ret < 0 || !ctx) {
 		dma_free_coherent(__scm->dev, size, mdata_buf, mdata_phys);
 	} else if (ctx) {

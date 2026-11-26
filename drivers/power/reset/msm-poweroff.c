@@ -16,19 +16,14 @@
 #include <linux/regmap.h>
 
 /*
- * Releasing PS_HOLD is how a Qualcomm board turns itself off: the PMIC holds
- * the rails up while the SoC drives this line, and drops them when it goes low.
- * What the PMIC does next -- stay off, or start again -- is decided by its PON
- * block, and on PMICs whose PS_HOLD sequencing lives in the PBS (PMK8550 among
- * them) the reset type has to be programmed first.  Qualcomm's own driver says
- * why: without a configured type the board "hangs on performing reset such as
- * hard reset", and a warm reset that was not fully configured is treated as a
- * shutdown instead.
+ * Releasing PS_HOLD powers the board off: the PMIC keeps the rails up while the
+ * SoC drives the line and drops them when it goes low.  What happens next is up
+ * to its PON block; PMK8550 keeps PS_HOLD sequencing in the PBS, so the reset
+ * type has to be programmed first, or the board "hangs on performing reset such
+ * as hard reset" (the vendor driver's wording).
  *
- * So a restart that is meant to look like a power cycle is two steps: program
- * the PBS for a hard reset while we can still sleep, then let go of PS_HOLD.
- * That is what makes the panel come back afterwards -- only a real drop of the
- * rails resets it (see AGENTS.md rule 24).
+ * A restart that should look like a power cycle is then two steps: set the PBS
+ * type while we can still sleep, then release PS_HOLD.
  */
 #define PON_PBS_PS_HOLD_SW_CTL		0x52
 #define PON_PBS_PS_HOLD_RESET_CTL2	0x53
@@ -132,12 +127,10 @@ static int msm_restart_probe(struct platform_device *pdev)
 			ps->pbs_base = pbs[1];
 
 		/*
-		 * The PON is a platform device whose parent is the SPMI PMIC
-		 * device, and that parent owns the regmap.  Looking the parent
-		 * up with of_find_device_by_node() does not work: it searches
-		 * the platform bus only, and an SPMI device is not on it --
-		 * which is why this driver sat in the deferred-probe list
-		 * forever on the first attempt.
+		 * The PON's parent is the SPMI PMIC device, which owns the
+		 * regmap.  The parent cannot be looked up directly with
+		 * of_find_device_by_node(): that searches the platform bus
+		 * only, and an SPMI device is not on it.
 		 */
 		pon_pdev = of_find_device_by_node(pon);
 		if (pon_pdev) {
@@ -152,7 +145,7 @@ static int msm_restart_probe(struct platform_device *pdev)
 		/*
 		 * Defer rather than silently fall back to the power-off-only
 		 * path: releasing PS_HOLD without a configured PBS type is the
-		 * case Qualcomm's driver warns "hangs on performing reset".
+		 * case that hangs on reset.
 		 */
 		if (!ps->pon_regmap) {
 			dev_info(&pdev->dev, "PMIC regmap not there yet; deferring\n");
