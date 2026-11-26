@@ -11,13 +11,6 @@
 
 #include "pinctrl-msm.h"
 
-#define FUNCTION(fname)			                \
-	[msm_mux_##fname] = {		                \
-		.name = #fname,				\
-		.groups = fname##_groups,               \
-		.ngroups = ARRAY_SIZE(fname##_groups),	\
-	}
-
 #define REG_BASE 0x100000
 #define REG_SIZE 0x1000
 #define PINGROUP(id, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, wake_off, bit)	\
@@ -65,31 +58,6 @@
 		.nfuncs = 12,				\
 	}
 
-#define SDC_QDSD_PINGROUP(pg_name, ctl, pull, drv)	\
-	{					        \
-		.grp = PINCTRL_PINGROUP(#pg_name,	\
-			pg_name##_pins,			\
-			ARRAY_SIZE(pg_name##_pins)),	\
-		.ctl_reg = ctl,				\
-		.io_reg = 0,				\
-		.intr_cfg_reg = 0,			\
-		.intr_status_reg = 0,			\
-		.intr_target_reg = 0,			\
-		.mux_bit = -1,				\
-		.pull_bit = pull,			\
-		.drv_bit = drv,				\
-		.oe_bit = -1,				\
-		.in_bit = -1,				\
-		.out_bit = -1,				\
-		.intr_enable_bit = -1,			\
-		.intr_status_bit = -1,			\
-		.intr_target_bit = -1,			\
-		.intr_raw_status_bit = -1,		\
-		.intr_polarity_bit = -1,		\
-		.intr_detection_bit = -1,		\
-		.intr_detection_width = -1,		\
-	}
-
 #define UFS_RESET(pg_name, offset, io)				\
 	{					        \
 		.grp = PINCTRL_PINGROUP(#pg_name,	\
@@ -114,23 +82,6 @@
 		.intr_detection_bit = -1,		\
 		.intr_detection_width = -1,		\
 	}
-
-#define QUP_I3C(qup_mode, qup_offset)			\
-	{						\
-		.mode = qup_mode,			\
-		.offset = REG_BASE + qup_offset,			\
-	}
-
-#define QUP_1_I3C_0_MODE_OFFSET	0xD4000
-#define QUP_1_I3C_1_MODE_OFFSET	0xD5000
-#define QUP_1_I3C_4_MODE_OFFSET	0xD6000
-#define QUP_1_I3C_6_MODE_OFFSET	0xD7000
-#define QUP_2_I3C_0_MODE_OFFSET	0xD8000
-#define QUP_2_I3C_1_MODE_OFFSET	0xD9000
-#define QUP_2_I3C_2_MODE_OFFSET	0xDA000
-#define QUP_2_I3C_3_MODE_OFFSET	0xDB000
-#define QUP_2_I3C_4_MODE_OFFSET	0xDC000
-#define QUP_2_I3C_6_MODE_OFFSET	0xDD000
 
 static const struct pinctrl_pin_desc tuna_pins[] = {
 	PINCTRL_PIN(0, "GPIO_0"),
