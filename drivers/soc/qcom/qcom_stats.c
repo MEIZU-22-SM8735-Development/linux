@@ -12,7 +12,6 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
-#include <linux/uaccess.h>
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
@@ -40,11 +39,6 @@
 #define DDR_STATS_FREQ(data)		FIELD_GET(GENMASK(31, 16), data)
 
 static struct qmp *qcom_stats_qmp;
-static void __iomem *m2582_ddr_reg;
-static void __iomem *m2582_vx_reg;
-static const struct file_operations m2582_cx_vote_fops;
-static const struct file_operations m2582_qmp_fops;
-static const struct file_operations m2582_lpm_mon_fops;
 
 struct subsystem_data {
 	const char *name;
@@ -241,12 +235,10 @@ static void qcom_create_ddr_stat_files(struct dentry *root, void __iomem *reg,
 		return;
 
 	key = readl_relaxed(reg + config->ddr_stats_offset + DDR_STATS_MAGIC_KEY_ADDR);
-	if (key == DDR_STATS_MAGIC_KEY) {
-		m2582_ddr_reg = reg + config->ddr_stats_offset;
+	if (key == DDR_STATS_MAGIC_KEY)
 		debugfs_create_file("ddr_stats", 0400, root,
 				    (__force void *)reg + config->ddr_stats_offset,
 				    &qcom_ddr_stats_fops);
-	}
 }
 
 static void qcom_create_soc_sleep_stat_files(struct dentry *root, void __iomem *reg,
@@ -353,17 +345,9 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	qcom_create_soc_sleep_stat_files(root, reg, d, config);
 	qcom_create_ddr_stat_files(root, reg, config);
 
-	if (qcom_stats_qmp && m2582_ddr_reg) {
-		m2582_vx_reg = devm_ioremap(&pdev->dev, 0x0c320000, 0x400);
-		debugfs_create_file("m2582_cx_vote", 0400, root, NULL,
-				    &m2582_cx_vote_fops);
-		debugfs_create_file("m2582_qmp", 0200, root, NULL,
-				    &m2582_qmp_fops);
-		debugfs_create_file("m2582_lpm_mon", 0600, root, NULL,
-				    &m2582_lpm_mon_fops);
-	}
-
 	platform_set_drvdata(pdev, root);
+
+	device_set_pm_not_required(&pdev->dev);
 
 	return 0;
 }
@@ -421,348 +405,12 @@ static const struct of_device_id qcom_stats_table[] = {
 };
 MODULE_DEVICE_TABLE(of, qcom_stats_table);
 
-static int m2582_dump_aop_votes(struct seq_file *s)
-{
-	u32 entry_count, data[8], i, val;
-	void __iomem *reg;
-	int ret;
-
-	if (!qcom_stats_qmp || !m2582_ddr_reg)
-		return -ENODEV;
-
-	entry_count = readl_relaxed(m2582_ddr_reg + DDR_STATS_NUM_MODES_ADDR);
-	if (entry_count > DDR_STATS_MAX_NUM_MODES)
-		return -EINVAL;
-
-	reg = m2582_ddr_reg + DDR_STATS_ENTRY_START_ADDR +
-	      entry_count * sizeof(struct ddr_stats_entry);
-
-	ret = qmp_send(qcom_stats_qmp, "{class: misc_debug, res: cx_vote}");
-	if (ret)
-		return ret;
-
-	for (i = 0; i < 8; i++)
-		data[i] = readl_relaxed(reg + i * 4);
-
-	if (s) {
-		for (i = 0; i < 28; i++) {
-			u8 lvl = (data[i >> 2] >> ((i & 3) * 8)) & 0xff;
-			if (lvl)
-				seq_printf(s, "cx drv%u=0x%02x\n", i, lvl);
-		}
-		seq_printf(s, "cx final=0x%02x\n", data[7] & 0xff);
-	} else {
-		pr_info("m2582 cx_vote: final=0x%02x [%08x %08x %08x %08x %08x %08x %08x]\n",
-			data[7] & 0xff, data[0], data[1], data[2],
-			data[3], data[4], data[5], data[6]);
-	}
-
-	ret = qmp_send(qcom_stats_qmp, "{class: ddr, res: drvs_ddr_votes}");
-	if (!ret) {
-		for (i = 0; i < 28; i++) {
-			val = readl_relaxed(reg + i * 4);
-			if (val == 0xdeaddead || val == 0xffffdead || !val)
-				continue;
-			if (s)
-				seq_printf(s, "ddr drv%u=0x%08x (ab=%u ib=%u)\n",
-					   i, val, (val >> 14) & 0x3fff,
-					   val & 0x3fff);
-			else
-				pr_info("m2582 ddr_vote: drv%u ab=%u ib=%u (0x%08x)\n",
-					i, (val >> 14) & 0x3fff,
-					val & 0x3fff, val);
-		}
-	}
-
-	return 0;
-}
-
-/*
- * AOP violator ("vx") log decoding, mirroring the vendor sys_pm_vx driver so a
- * captured log reads the same way it does on stock Android.  The DRV name
- * tables are the vendor's tuna tables in the vendor's order.  A sample whose
- * every byte is zero marks crossing the low power mode, so a log that contains
- * one means the mode was entered; otherwise the drivers still non-zero in
- * every sample are what kept AOSS (0xaa), CXPC (0xcc) or DDR (0xdd) out.
- */
-static const char * const m2582_vx_cxpc_drv[] = {
-	"TZ", "L3", "HLOS", "HYP", "WPSS", "AUDIO", "AUDIO CESTA", "AOP",
-	"DEBUG", "GPU", "DISPLAY", "COMPUTE_DSP", "TME_HW", "TME_SW",
-	"MDM SW", "MDM HW", "MDM Q6 CESTA", "WLAN RF", "WLAN BB",
-	"CAM_IFE0 CESTA", "CAM_IFE1", "CAM_IFE2", "PCI0 CESTA", "MM CESTA",
-	"DDR AUX", "ARC CPRF",
-};
-
-static const char * const m2582_vx_aoss_drv[] = {
-	"APPS", "WPSS", "AUDIO", "AOP", "DEBUG", "GPU", "DISPLAY",
-	"COMPUTE", "TME", "MODEM", "WLAN RF", "WLAN BB", "CAM", "PCIE", "MM",
-	"b15", "b16", "b17", "b18", "b19", "b20", "b21", "b22", "b23", "b24", "b25",
-};
-
-#define M2582_VX_MAX_DRV	26
-#define M2582_VX_MAX_WORDS	7
-#define M2582_VX_MAX_LINES	32
-
-struct m2582_vx_log {
-	u32 hdr0;
-	u32 hdr1;
-	u32 type;
-	u32 nwords;
-	const char * const *names;
-	unsigned int ndrv;
-	unsigned int nlines;
-	u32 ts[M2582_VX_MAX_LINES];
-	u8 vx[M2582_VX_MAX_LINES][M2582_VX_MAX_DRV];
-};
-
-static const char *m2582_vx_mode(u32 type)
-{
-	switch (type) {
-	case 0xaa:
-		return "AOSS";
-	case 0xcc:
-		return "CXPC";
-	case 0xdd:
-		return "DDR";
-	default:
-		return "?";
-	}
-}
-
-static u32 m2582_vx_snap[256];
-static bool m2582_vx_snap_valid;
-
-static void m2582_vx_read(struct m2582_vx_log *log, const u32 *snap)
-{
-	u32 w[M2582_VX_MAX_WORDS];
-	u32 itr = 8, i, j;
-
-	memset(log, 0, sizeof(*log));
-	if (!snap && !m2582_vx_reg)
-		return;
-
-	log->hdr0 = snap ? snap[0] : readl_relaxed(m2582_vx_reg);
-	log->hdr1 = snap ? snap[1] : readl_relaxed(m2582_vx_reg + 4);
-	log->type = log->hdr0 & 0xff;
-
-	if (log->type == 0xaa) {
-		log->names = m2582_vx_aoss_drv;
-		log->ndrv = ARRAY_SIZE(m2582_vx_aoss_drv);
-	} else if (log->type == 0xcc || log->type == 0xdd) {
-		log->names = m2582_vx_cxpc_drv;
-		log->ndrv = ARRAY_SIZE(m2582_vx_cxpc_drv);
-	} else {
-		return;
-	}
-	log->nwords = DIV_ROUND_UP(log->ndrv, 4);
-
-	for (i = 0; i < ((log->hdr0 >> 8) & 0xff) && i < M2582_VX_MAX_LINES; i++) {
-		u32 ts;
-
-		if (itr + (1 + log->nwords) * 4 > (snap ? sizeof(m2582_vx_snap) : 0x400))
-			break;
-
-		ts = snap ? snap[itr / 4] : readl_relaxed(m2582_vx_reg + itr);
-		itr += 4;
-		if (!ts)
-			break;
-
-		memset(w, 0, sizeof(w));
-		for (j = 0; j < log->nwords; j++) {
-			w[j] = snap ? snap[itr / 4] : readl_relaxed(m2582_vx_reg + itr);
-			itr += 4;
-		}
-
-		log->ts[i] = ts;
-		for (j = 0; j < log->ndrv; j++)
-			log->vx[i][j] = w[j / 4] >> (8 * (j % 4));
-		log->nlines = i + 1;
-	}
-}
-
-static void m2582_vx_puts(struct seq_file *s, const char *txt)
-{
-	if (s)
-		seq_puts(s, txt);
-	else
-		pr_info("m2582 %s", txt);
-}
-
-static void m2582_vx_show_buf(struct seq_file *s, const char *tag, const u32 *snap)
-{
-	bool blocked[M2582_VX_MAX_DRV];
-	struct m2582_vx_log log;
-	char line[320];
-	bool inside = false, all_zero;
-	unsigned int i, j;
-	int off;
-
-	m2582_vx_read(&log, snap);
-	if (!log.names) {
-		snprintf(line, sizeof(line), "vx(%s): unsupported mode 0x%02x\n",
-			 tag, log.type);
-		m2582_vx_puts(s, line);
-		return;
-	}
-
-	scnprintf(line, sizeof(line), "vx(%s) %s hdr0=%08x hdr1=%08x lines=%u drvs=%u\n",
-		  tag, m2582_vx_mode(log.type), log.hdr0, log.hdr1, log.nlines,
-		  log.ndrv);
-	m2582_vx_puts(s, line);
-
-	for (i = 0; i < log.nlines; i++) {
-		all_zero = true;
-		for (j = 0; j < log.ndrv; j++) {
-			if (log.vx[i][j]) {
-				all_zero = false;
-				break;
-			}
-		}
-
-		if (all_zero) {
-			scnprintf(line, sizeof(line), "%9x| %s %s\n", log.ts[i],
-				  m2582_vx_mode(log.type),
-				  inside ? "exit" : "enter");
-			inside = !inside;
-			m2582_vx_puts(s, line);
-			continue;
-		}
-
-		off = scnprintf(line, sizeof(line), "%9x|", log.ts[i]);
-		for (j = 0; j < log.ndrv; j++) {
-			if (!log.vx[i][j])
-				continue;
-			off += scnprintf(line + off, sizeof(line) - off,
-					 " %s=%u", log.names[j], log.vx[i][j]);
-		}
-		scnprintf(line + off, sizeof(line) - off, "\n");
-		m2582_vx_puts(s, line);
-	}
-
-	memset(blocked, 1, sizeof(blocked));
-	for (i = 0; i < log.nlines; i++)
-		for (j = 0; j < log.ndrv; j++)
-			if (!log.vx[i][j])
-				blocked[j] = false;
-
-	if (log.nlines) {
-		off = scnprintf(line, sizeof(line), "vx still voting:");
-		for (j = 0; j < log.ndrv; j++)
-			if (blocked[j])
-				off += scnprintf(line + off, sizeof(line) - off,
-						 " %s", log.names[j]);
-		scnprintf(line + off, sizeof(line) - off, "\n");
-		m2582_vx_puts(s, line);
-	}
-}
-
-static void m2582_vx_show(struct seq_file *s)
-{
-	if (m2582_vx_snap_valid)
-		m2582_vx_show_buf(s, "resume_early", m2582_vx_snap);
-	m2582_vx_show_buf(s, "live", NULL);
-}
-
-static ssize_t m2582_qmp_write(struct file *file, const char __user *ubuf,
-			       size_t count, loff_t *ppos)
-{
-	char buf[96];
-	ssize_t n;
-	int ret;
-
-	if (!qcom_stats_qmp || count == 0 || count >= sizeof(buf))
-		return -EINVAL;
-	n = simple_write_to_buffer(buf, sizeof(buf) - 1, ppos, ubuf, count);
-	if (n < 0)
-		return n;
-	buf[n] = '\0';
-	ret = qmp_send(qcom_stats_qmp, "%s", strim(buf));
-	pr_info("m2582_qmp: '%s' -> %d\n", strim(buf), ret);
-	return ret ? ret : count;
-}
-
-static const struct file_operations m2582_qmp_fops = {
-	.write = m2582_qmp_write,
-	.llseek = noop_llseek,
-};
-
-static char m2582_lpm_mon_msg[96] =
-	"{class: lpm_mon, type: rbsc, dur: 1000, flush: 1, ts_adj: 1}";
-
-static ssize_t m2582_lpm_mon_write(struct file *file, const char __user *ubuf,
-				   size_t count, loff_t *ppos)
-{
-	ssize_t n;
-
-	if (count == 0 || count >= sizeof(m2582_lpm_mon_msg))
-		return -EINVAL;
-	n = simple_write_to_buffer(m2582_lpm_mon_msg, sizeof(m2582_lpm_mon_msg) - 1,
-				   ppos, ubuf, count);
-	if (n < 0)
-		return n;
-	m2582_lpm_mon_msg[n] = '\0';
-	m2582_lpm_mon_msg[strcspn(m2582_lpm_mon_msg, "\r\n")] = '\0';
-	return count;
-}
-
-static int m2582_lpm_mon_show(struct seq_file *s, void *unused)
-{
-	seq_printf(s, "%s\n", m2582_lpm_mon_msg);
-	return 0;
-}
-DEFINE_SHOW_STORE_ATTRIBUTE(m2582_lpm_mon);
-
-static int m2582_cx_vote_show(struct seq_file *s, void *unused)
-{
-	unsigned int i;
-
-	m2582_dump_aop_votes(s);
-	if (m2582_vx_snap_valid) {
-		seq_puts(s, "vx_snap raw:");
-		for (i = 0; i < 16; i++)
-			seq_printf(s, " %08x", m2582_vx_snap[i]);
-		seq_putc(s, '\n');
-	}
-	m2582_vx_show(s);
-
-	return 0;
-}
-DEFINE_SHOW_ATTRIBUTE(m2582_cx_vote);
-
-extern void m2582_rpmh_arm_snap(void);
-
-static int m2582_qcom_stats_suspend_late(struct device *dev)
-{
-	m2582_rpmh_arm_snap();
-	if (qcom_stats_qmp && m2582_lpm_mon_msg[0])
-		qmp_send(qcom_stats_qmp, "%s", m2582_lpm_mon_msg);
-	return 0;
-}
-
-static int m2582_qcom_stats_resume_early(struct device *dev)
-{
-	unsigned int i;
-
-	if (m2582_vx_reg) {
-		for (i = 0; i < ARRAY_SIZE(m2582_vx_snap); i++)
-			m2582_vx_snap[i] = readl_relaxed(m2582_vx_reg + i * 4);
-		m2582_vx_snap_valid = true;
-	}
-	return 0;
-}
-
-static const struct dev_pm_ops m2582_qcom_stats_pm_ops = {
-	.suspend_late = m2582_qcom_stats_suspend_late,
-	.resume_early = m2582_qcom_stats_resume_early,
-};
-
 static struct platform_driver qcom_stats = {
 	.probe = qcom_stats_probe,
 	.remove = qcom_stats_remove,
 	.driver = {
 		.name = "qcom_stats",
 		.of_match_table = qcom_stats_table,
-		.pm = &m2582_qcom_stats_pm_ops,
 	},
 };
 
