@@ -1,40 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * M2582: freeze the machine at a chosen moment so its log can be photographed.
+ * M2582: freeze the machine at a chosen moment so the panel log can be
+ * photographed.  On this board pstore and the cross-reboot marker do not
+ * survive a reset, and the USB console only exists once userspace runs, so a
+ * boot that dies in a probe is otherwise invisible.
  *
- * Why this exists
- * ---------------
- * On this board the usual ways to see a boot that dies do not work:
+ *	meizu.halt_ms=1500		freeze 1500 ms after boot
+ *	meizu.halt_at=bt_enable		freeze at meizu_m2582_halt("bt_enable")
  *
- *   - pstore/ramoops records nothing.  A deliberate panic leaves
- *     /sys/fs/pstore empty on the next boot, and a control test with
- *     /dev/pmsg0 reached the same conclusion: that region is wiped between
- *     boots.
- *   - The cross-reboot marker in the same area does not survive either, for
- *     the same reason.
- *   - The USB gadget console only exists once userspace runs, which is much
- *     later than the failures that matter (a driver probe at 1-2 s).
- *   - The panel console does print, but a reset takes the panel with it: the
- *     last lines are visible for milliseconds and then the screen is black.
- *
- * What is left is the panel plus a camera -- if the machine can be made to
- * *stop* instead of resetting.  That is all this file does: it prints where it
- * stopped, gives the console a moment to reach the panel, stops the other CPUs
- * and spins.  The screen then holds the log for as long as anyone needs.
- *
- * Usage
- * -----
- *	meizu.halt_ms=1500		freeze at boot time 1500 ms -- the same clock
- *				dmesg timestamps use, so the value can be read
- *				straight off the log
- *	meizu.halt_at=bt_enable		freeze at the named checkpoint
- *
- * and in the code being investigated:
- *
- *	meizu_m2582_halt("bt_enable");
- *
- * With no cmdline option nothing is ever frozen, so this can stay enabled in a
- * normal image.
+ * With no option nothing is frozen, so this can stay enabled in a normal image.
  */
 
 #define pr_fmt(fmt) "m2582-halt: " fmt
@@ -62,8 +36,11 @@ early_param("meizu.halt_at", m2582_halt_setup_at);
 
 static int __init m2582_halt_setup_ms(char *arg)
 {
-	if (arg && *arg)
-		halt_ms = simple_strtoul(arg, NULL, 0);
+	unsigned int val;
+
+	if (arg && *arg && !kstrtouint(arg, 0, &val))
+		halt_ms = val;
+
 	return 0;
 }
 early_param("meizu.halt_ms", m2582_halt_setup_ms);
@@ -74,32 +51,17 @@ static void m2582_freeze(const char *where)
 		return;
 	halted = true;
 
-	/*
-	 * pr_emerg rather than pr_info: this has to be visible even when the
-	 * console is quiet by policy, and it is the one line the photograph is
-	 * actually for.
-	 */
+	/* Visible even on a quiet console; this is the line the photo is for. */
 	pr_emerg("HALTED at %s (meizu.halt_at/meizu.halt_ms) -- frozen for a photo\n",
 		 where);
 
-	/*
-	 * The panel console writes straight into the framebuffer, but give it
-	 * a moment anyway: the picture is worthless if the last line has not
-	 * landed yet.
-	 */
+	/* Give the panel console time to land the last line. */
 	mdelay(300);
 
 	/*
-	 * Spin with interrupts on and the other CPUs running.  Stopping them
-	 * (or disabling interrupts) also stops the kernel's watchdog service,
-	 * and then the PMIC resets the machine within about a second -- which
-	 * is exactly what the first version of this did: the freeze looked
-	 * identical to a reset, black screen included, and sent the search in
-	 * the wrong direction.
-	 *
-	 * Spinning here is enough to stop the boot on its own: initcalls run
-	 * one after another on a single thread, so the call site -- usually a
-	 * driver probe -- never returns and nothing later happens.
+	 * Spin with interrupts on: stopping the watchdogs makes the PMIC reset
+	 * within about a second, which looks identical to a crash.  The call
+	 * site (usually a probe) never returns, so the boot stops here anyway.
 	 */
 	for (;;)
 		mdelay(1000);
@@ -135,13 +97,7 @@ static int __init m2582_halt_init(void)
 	if (!halt_ms)
 		return 0;
 
-	/*
-	 * halt_ms is an absolute boot time, on the same clock the dmesg
-	 * timestamps come from.  Measuring from "now" instead would have made
-	 * the number depend on when this initcall happens to run, which is
-	 * exactly the confusion it is supposed to remove: a log line that says
-	 * [0.9 s] should be reachable with halt_ms=900.
-	 */
+	/* Absolute boot time: a line printed at [0.9 s] is reachable with 900. */
 	now_ms = div_u64(local_clock(), NSEC_PER_MSEC);
 	delay_ms = halt_ms > now_ms ? halt_ms - now_ms : 1;
 

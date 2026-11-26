@@ -56,6 +56,11 @@
 #include <asm/xen/hypervisor.h>
 #include <asm/mmu_context.h>
 
+#if defined(CONFIG_ARM64_MEIZU_M2582_MARKER) || \
+	defined(CONFIG_ARM64_MEIZU_M2582_BUILTIN_DTB)
+#include "meizu-m2582-fdt.h"
+#endif
+
 static int num_standard_resources;
 static struct resource *standard_resources;
 
@@ -168,21 +173,11 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
-#ifdef CONFIG_ARM64_MEIZU_M2582_MARKER
-#include "meizu-m2582-fdt.h"
-#endif
-
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
+	phys_addr_t boot_dt_phys = dt_phys;
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
-	/*
-	 * The read-only remap at the end of this function must keep targeting the
-	 * pages that fixmap_remap_fdt() already installed. Changing the physical
-	 * address of an already-populated fixmap PTE trips
-	 * BUG_ON(!pgattr_change_is_safe()) in alloc_init_cont_pte().
-	 */
-	phys_addr_t boot_dt_phys = dt_phys;
 	const char *name;
 
 #if defined(CONFIG_ARM64_MEIZU_M2582_MARKER) && \
@@ -237,7 +232,11 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 			cpu_relax();
 	}
 
-	/* Early fixups are done, map the FDT as read-only now */
+	/*
+	 * Remap the pages fixmap_remap_fdt() installed above; changing the
+	 * physical address of a populated fixmap PTE trips BUG_ON() in
+	 * alloc_init_cont_pte().
+	 */
 	fixmap_remap_fdt(boot_dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
@@ -332,15 +331,13 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 #ifdef CONFIG_ARM64_MEIZU_M2582_MARKER
 	/*
-	 * Very first observable action: flip the bootloader's splash buffer.
-	 * early_ioremap is live here and is not yet torn down, so this works
-	 * even for a no-map region and before the firmware DT is parsed.
+	 * Flip the bootloader's splash buffer before the firmware DT is parsed;
+	 * early_ioremap is still live, so this also works for a no-map region.
 	 */
 	meizu_m2582_splash_early();
 #endif
 
 	setup_machine_fdt(__fdt_pointer);
-
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -380,18 +377,14 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 			   FW_BUG "Booted with MMU enabled!");
 	}
 
-
 	arm64_memblock_init();
-
 
 	paging_init();
 
 #ifdef CONFIG_ARM64_MEIZU_M2582_MARKER
 	/*
-	 * The linear map now covers all normal memory, so start the
-	 * driver-free console on the bootloader's live splash framebuffer.
-	 * Registering here replays the whole printk ring buffer, so the
-	 * screen shows every message since start_kernel().
+	 * The linear map covers all normal memory now: start the driver-free
+	 * console on the bootloader's splash framebuffer, replaying printk.
 	 */
 	meizu_m2582_splash_console();
 #endif
@@ -403,21 +396,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	if (acpi_disabled) {
 		/*
-		 * M2582: copy the flat blob instead of unflattening it in place.
-		 *
-		 * This board boots from a device tree that is built into the kernel
-		 * image (CONFIG_ARM64_MEIZU_M2582_BUILTIN_DTB), so it lives in
-		 * .init.data. unflatten_device_tree() leaves every device_node's
-		 * property pointers aimed straight at that blob, and free_initmem()
-		 * frees and unmaps it a few seconds into boot. Any later device tree
-		 * access then faults -- which is what produced the intermittent oopses
-		 * in __pi_strcmp/__pi_memcpy_generic from of_find_property(),
-		 * of_device_uevent(), pinctrl_dt_to_map() and ufs_devfreq_scale(),
-		 * all of which read properties well after free_initmem() has run.
-		 *
-		 * unflatten_and_copy_device_tree() moves the blob to memblock memory
-		 * and repoints initial_boot_params at the copy, so the live tree no
-		 * longer references .init.data.
+		 * The built-in DTB lives in .init.data, which free_initmem()
+		 * unmaps; unflattening in place would leave every device_node
+		 * pointing into freed memory.  Copy it into memblock memory first.
 		 */
 		unflatten_and_copy_device_tree();
 	}

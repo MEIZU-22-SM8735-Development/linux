@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Temporary M2582 bring-up bridge for ABLs without a fastboot boot command.
- * The kernel carries the mainline DT. Import firmware RAM and reservations,
- * never downstream device nodes or phandles. This is not an upstream binding.
+ * The bootloader cannot be handed a separate DTB, so the kernel carries the
+ * mainline board DT and imports only what the firmware knows: the RAM banks
+ * and the firmware reservations. Downstream nodes and phandles are never
+ * imported; this is not an upstream binding.
  */
 #ifdef M2582_FDT_HOST_TEST
 #include <stdint.h>
@@ -14,25 +15,19 @@
 #include <linux/init.h>
 #include <linux/libfdt.h>
 #include <linux/printk.h>
+#include <linux/array_size.h>
+#include <linux/cacheflush.h>
 #include <linux/console.h>
 #include <linux/crc32.h>
-#include <linux/delay.h>
-#include <linux/dma-map-ops.h>
 #include <linux/font.h>
 #include <linux/io.h>
-#include <linux/kstrtox.h>
 #include <linux/memblock.h>
 #include <linux/memremap.h>
 #include <linux/proc_fs.h>
 #include <linux/reboot.h>
-#include <linux/sched/clock.h>
 #include <linux/seq_file.h>
-#include <linux/sizes.h>
 #include <linux/string.h>
-#include <linux/uaccess.h>
-#include <asm/cacheflush.h>
 #include <asm/sections.h>
-#include <asm/sysreg.h>
 #endif
 #include "meizu-m2582-fdt.h"
 
@@ -106,7 +101,7 @@ static void m2582_marker_fill(struct m2582_marker *marker, u32 phase)
 	};
 	marker->crc32 = cpu_to_le32(crc32_le(~0, (u8 *)marker,
 					     offsetof(struct m2582_marker, crc32)));
-	}
+}
 
 static void m2582_marker_store(void *mapped, const struct m2582_marker *marker)
 {
@@ -133,18 +128,6 @@ static void m2582_marker_write_internal(u32 phase)
 	memunmap(mapped);
 }
 
-static void __init __maybe_unused m2582_marker_write_early(void)
-{
-	struct m2582_marker marker;
-	void *mapped = early_memremap(M2582_MARKER_PHYS, M2582_MARKER_SIZE);
-
-	if (!mapped)
-		return;
-	m2582_marker_fill(&marker, 1);
-	m2582_marker_store(mapped, &marker);
-	early_memunmap(mapped, M2582_MARKER_SIZE);
-}
-
 void meizu_m2582_marker_write(u32 phase)
 {
 	m2582_marker_write_internal(phase);
@@ -153,14 +136,8 @@ void meizu_m2582_marker_write(u32 phase)
 void __init meizu_m2582_marker_early(void)
 {
 	/*
-	 * Read what the previous boot left behind.  The write side lives in
-	 * meizu_m2582_marker_write() and runs wherever it is called from; this
-	 * read has to happen here because it uses early_memremap, and the
-	 * early ioremap window is gone by the time the late initcall runs.
-	 *
-	 * Without this call /proc/m2582_marker reports valid=0 for ever, which
-	 * is exactly what it did: the reader had been retired along with the
-	 * on-screen console it used to feed.
+	 * Read the previous boot's marker: this uses early_memremap, so it has
+	 * to run before the early ioremap window is torn down.
 	 */
 	m2582_marker_read_previous();
 }
@@ -199,9 +176,8 @@ static int __init m2582_marker_late_init(void)
 }
 late_initcall(m2582_marker_late_init);
 
-
 static int m2582_firmware_ramoops(const void *firmware,
-				   unsigned long long target_base,
+				  unsigned long long target_base,
 				   unsigned long long *base,
 				   unsigned long long *size)
 {
@@ -217,7 +193,7 @@ static int m2582_firmware_ramoops(const void *firmware,
 	if (!memory_region || len != 4)
 		return -FDT_ERR_BADVALUE;
 	region = fdt_node_offset_by_phandle(firmware,
-					   fdt32_to_cpu(memory_region[0]));
+					    fdt32_to_cpu(memory_region[0]));
 	if (region < 0)
 		return region;
 
@@ -252,7 +228,7 @@ static int m2582_firmware_ramoops(const void *firmware,
 }
 
 static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
-				   void *out)
+				     void *out)
 {
 	const fdt64_t *reg, *banks;
 	const void *data;
@@ -320,7 +296,8 @@ static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
 			return len;
 		if (!strcmp(name, "phandle") || !strcmp(name, "linux,phandle"))
 			continue;
-		if ((ret = fdt_setprop(out, child, name, data, len)))
+		ret = fdt_setprop(out, child, name, data, len);
+		if (ret)
 			return ret;
 	}
 
@@ -376,14 +353,16 @@ static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
 	if (child < 0)
 		return child;
 	reg = fdt_getprop(built_in, source, "reg", &len);
-	if ((ret = fdt_setprop(out, child, "reg", reg, len)) ||
-	    (ret = fdt_setprop(out, child, "no-map", NULL, 0)))
+	ret = fdt_setprop(out, child, "reg", reg, len);
+	if (!ret)
+		ret = fdt_setprop(out, child, "no-map", NULL, 0);
+	if (ret)
 		return ret;
 	return 0;
 }
 
 int __init meizu_m2582_prepare_fdt(const void *firmware, const void *built_in,
-				 void *out, int capacity)
+				   void *out, int capacity)
 {
 	const fdt32_t *prop;
 	const void *reg;
@@ -443,8 +422,11 @@ int __init meizu_m2582_prepare_fdt(const void *firmware, const void *built_in,
 
 	/* No mainline devices in this bring-up DT reference reserved phandles. */
 	parent = fdt_path_offset(out, "/reserved-memory");
-	if (parent < 0 || (ret = fdt_del_node(out, parent)))
-		return parent < 0 ? parent : ret;
+	if (parent < 0)
+		return parent;
+	ret = fdt_del_node(out, parent);
+	if (ret)
+		return ret;
 	parent = fdt_path_offset(firmware, "/reserved-memory");
 	if (parent < 0 || fdt_address_cells(firmware, parent) != 2 ||
 	    fdt_size_cells(firmware, parent) != 2)
@@ -455,9 +437,12 @@ int __init meizu_m2582_prepare_fdt(const void *firmware, const void *built_in,
 	target = fdt_add_subnode(out, 0, "reserved-memory");
 	if (target < 0)
 		return target;
-	if ((ret = fdt_setprop_u32(out, target, "#address-cells", 2)) ||
-	    (ret = fdt_setprop_u32(out, target, "#size-cells", 2)) ||
-	    (ret = fdt_setprop(out, target, "ranges", NULL, 0)))
+	ret = fdt_setprop_u32(out, target, "#address-cells", 2);
+	if (!ret)
+		ret = fdt_setprop_u32(out, target, "#size-cells", 2);
+	if (!ret)
+		ret = fdt_setprop(out, target, "ranges", NULL, 0);
+	if (ret)
 		return ret;
 	fdt_for_each_subnode(node, firmware, parent) {
 		reg = fdt_getprop(firmware, node, "reg", &len);
@@ -469,30 +454,40 @@ int __init meizu_m2582_prepare_fdt(const void *firmware, const void *built_in,
 		child = fdt_add_subnode(out, target, name);
 		if (child < 0)
 			return child;
-		if ((ret = fdt_setprop(out, child, "reg", reg, len)))
+		ret = fdt_setprop(out, child, "reg", reg, len);
+		if (ret)
 			return ret;
-		if (fdt_getprop(firmware, node, "no-map", NULL) &&
-		    (ret = fdt_setprop(out, child, "no-map", NULL, 0)))
-			return ret;
+		if (fdt_getprop(firmware, node, "no-map", NULL)) {
+			ret = fdt_setprop(out, child, "no-map", NULL, 0);
+			if (ret)
+				return ret;
+		}
 		if (len == sizeof(cmd_db_reg) && !memcmp(reg, cmd_db_reg, len)) {
-			if ((ret = fdt_setprop_string(out, child, "compatible", "qcom,cmd-db")))
+			ret = fdt_setprop_string(out, child, "compatible",
+						 "qcom,cmd-db");
+			if (ret)
 				return ret;
 			cmd_db++;
 		}
 	}
 	if (cmd_db != 1)
 		return -FDT_ERR_BADVALUE;
-	if ((ret = m2582_copy_ramoops(firmware, built_in, out)))
+	ret = m2582_copy_ramoops(firmware, built_in, out);
+	if (ret)
 		return ret;
-	while (fdt_num_mem_rsv(out) > 0)
-		if ((ret = fdt_del_mem_rsv(out, 0)))
+	while (fdt_num_mem_rsv(out) > 0) {
+		ret = fdt_del_mem_rsv(out, 0);
+		if (ret)
 			return ret;
+	}
 	count = fdt_num_mem_rsv(firmware);
 	if (count < 0)
 		return count;
 	for (i = 0; i < count; i++) {
 		ret = fdt_get_mem_rsv(firmware, i, &address, &size);
-		if (ret || (ret = fdt_add_mem_rsv(out, address, size)))
+		if (!ret)
+			ret = fdt_add_mem_rsv(out, address, size);
+		if (ret)
 			return ret;
 	}
 	chosen = fdt_path_offset(firmware, "/chosen");
@@ -504,28 +499,27 @@ int __init meizu_m2582_prepare_fdt(const void *firmware, const void *built_in,
 			"linux,uefi-mmap-size", "linux,uefi-mmap-desc-size",
 			"linux,uefi-mmap-desc-ver", "linux,uefi-stub-kern-ver",
 		};
-		for (i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
+		for (i = 0; i < ARRAY_SIZE(properties); i++) {
 			reg = fdt_getprop(firmware, chosen, properties[i], &len);
-			if (reg && (ret = fdt_setprop(out, target, properties[i], reg, len)))
+			if (!reg)
+				continue;
+			ret = fdt_setprop(out, target, properties[i], reg, len);
+			if (ret)
 				return ret;
 		}
 	}
-	if ((ret = fdt_setprop_u32(out, 0, "meizu,imported-memory-banks", banks)))
+	ret = fdt_setprop_u32(out, 0, "meizu,imported-memory-banks", banks);
+	if (ret)
 		return ret;
-	if ((ret = fdt_setprop(out, 0, "meizu,embedded-dtb-active", NULL, 0)))
+	ret = fdt_setprop(out, 0, "meizu,embedded-dtb-active", NULL, 0);
+	if (ret)
 		return ret;
 	return fdt_pack(out);
 }
 
 #ifndef M2582_FDT_HOST_TEST
 #ifdef CONFIG_ARM64_MEIZU_M2582_BUILTIN_DTB
-#ifdef CONFIG_ARM64_MEIZU_M2582_BOOT_PROBE
-extern const unsigned char __dtb_meizu_m2582_boot_probe_begin[];
-#define m2582_builtin_dtb __dtb_meizu_m2582_boot_probe_begin
-#else
-extern const unsigned char __dtb_meizu_m2582_begin[];
 #define m2582_builtin_dtb __dtb_meizu_m2582_begin
-#endif
 /* Keep raw FDT storage after free_initmem(), including for /sys/firmware/fdt. */
 static unsigned char m2582_fdt[128 * 1024] __aligned(8) __maybe_unused;
 #endif
@@ -533,24 +527,19 @@ static unsigned char m2582_fdt[128 * 1024] __aligned(8) __maybe_unused;
 /*
  * Boot progress beacon.
  *
- * ABL hands the kernel a live display that keeps scanning out of the
- * continuous-splash reserved region (cont_splash_region). The panel is
- * command mode, so the logo would otherwise stay on screen forever and hide
- * every early failure. Painting that buffer needs no clock, regulator, DPU,
- * DSI or panel driver, which makes it the only output channel that works
- * before any peripheral is up.
- *
- * Fills use a single byte repeated across the whole region, so the result is
- * the same shade for 3bpp, 4bpp, RGB and BGR layouts alike.
+ * ABL leaves the panel scanning out the continuous-splash carveout and the
+ * panel is command mode, so the logo stays on screen forever and hides every
+ * early failure. Painting that buffer needs no clock, regulator, DPU, DSI or
+ * panel driver: it is the only output that works before any peripheral is up.
+ * Whole-region fills repeat one byte, so the shade is the same for 3bpp,
+ * 4bpp, RGB and BGR layouts alike.
  */
 #define M2582_SPLASH_PHYS_DEFAULT	0xfc800000ULL
 #define M2582_SPLASH_SIZE_DEFAULT	0x2b00000ULL
 #define M2582_SPLASH_SIZE_MAX		0x4000000ULL
 
-bool meizu_m2582_fdt_import_failed;
 static phys_addr_t m2582_splash_phys = M2582_SPLASH_PHYS_DEFAULT;
 static size_t m2582_splash_size = M2582_SPLASH_SIZE_DEFAULT;
-#define M2582_SPLASH_CHUNK	SZ_256K
 
 static void __init __maybe_unused m2582_splash_locate(const void *firmware)
 {
@@ -580,19 +569,11 @@ static void __init __maybe_unused m2582_splash_locate(const void *firmware)
 }
 
 /*
- * Driver-free text console on the bootloader's continuous-splash buffer.
- *
- * The panel is 1200x2670 at 24bpp and ABL leaves the display engine scanning
- * that carveout, so plain memory writes are visible without any clock,
- * regulator, DPU, DSI or panel driver.
- *
- * There are two backends. Until paging_init() installs the linear map, each
- * text row is reached with early_memremap(); a text row is exactly 16 pixel
- * rows and therefore one contiguous 57,600 byte block, so a single mapping
- * serves a whole row of characters. Afterwards the linear map is used
- * directly, which also makes scrolling cheap. Registering with
- * CON_PRINTBUFFER makes register_console() replay the whole printk ring
- * buffer, so nothing logged before the console existed is lost.
+ * Driver-free text console on the bootloader's continuous-splash buffer:
+ * memory writes are visible because ABL leaves the panel scanning the
+ * 1200x2670x4 carveout. Before paging_init() a text row (16 pixel rows) is
+ * reached with early_memremap(), afterwards through the linear map. With
+ * CON_PRINTBUFFER, register_console() replays the whole printk ring buffer.
  */
 #define M2582_FB_WIDTH		1200
 #define M2582_FB_HEIGHT		2670
@@ -601,10 +582,9 @@ static void __init __maybe_unused m2582_splash_locate(const void *firmware)
 #define M2582_FONT_W		8
 #define M2582_FONT_H		16
 /*
- * Glyphs are blown up by an integer factor. The panel is 1200x2670, so the
- * native 8x16 cell gives 150x166 characters of ~0.5 mm text, which is not
- * legible in a photograph of a screen that dies the instant the kernel hangs.
- * At 2x the tail of the log is readable and 83 lines still fit.
+ * Glyphs are blown up by an integer factor: the native 8x16 cell gives
+ * 150x166 characters of ~0.5 mm text, which is not legible in a photograph
+ * of a hung screen. At 2x the log tail is readable and 83 lines still fit.
  */
 #define M2582_FONT_SCALE	2
 #define M2582_CELL_W		(M2582_FONT_W * M2582_FONT_SCALE)
@@ -815,27 +795,9 @@ static struct console m2582_splash_console = {
 	.index = -1,
 };
 
-/*
- * Live USB clock/power register dump, exposed as /proc/m2582_usbdump so the
- * initramfs can print it as the very last thing on screen (a late_initcall
- * would be scrolled away by the rest of the diagnostics).
- *
- * The GCC register map for TUNA was reconstructed rather than taken from a
- * vendor driver, and the USB branch offsets match gcc-sm8650 byte for byte.
- * Writing the CBCR enable bit and reading it back tells us whether the USB30
- * core clock can actually be un-halted; if it cannot, that alone explains the
- * DWC3 soft-reset timeout.
- */
-
 void __init meizu_m2582_splash_early(void)
 {
-	/*
-	 * No beacon flash here any more. It used to paint the panel white, black
-	 * and white again (440 ms total) to prove from the sofa that the kernel had
-	 * reached setup_arch and the display was scanning. The console below works,
-	 * so the flash is only a distracting black/white blink on every boot.
-	 * Clear straight to the console background instead.
-	 */
+	/* Start on the console background: the console below does the printing. */
 	m2582_fb_clear_all();
 	m2582_con_x = 0;
 	m2582_con_y = 0;
@@ -880,7 +842,7 @@ static int __init m2582_splash_console_initcall(void)
 	void *base;
 
 	if (m2582_fb || !m2582_console_up || !m2582_splash_size ||
-	    M2582_FB_FRAME > m2582_splash_size)
+	    m2582_splash_size < M2582_FB_FRAME)
 		return 0;
 	base = memremap(m2582_splash_phys, M2582_FB_FRAME, MEMREMAP_WB);
 	if (!base)
@@ -897,7 +859,6 @@ static int __init m2582_splash_console_initcall(void)
 	return 0;
 }
 postcore_initcall(m2582_splash_console_initcall);
-
 
 #ifdef CONFIG_ARM64_MEIZU_M2582_BUILTIN_DTB
 /* Use the embedded mainline DT verbatim, without any firmware import. */
@@ -918,16 +879,14 @@ void * __init meizu_m2582_fixup_fdt(const void *firmware)
 	m2582_splash_locate(firmware);
 	meizu_m2582_marker_early();
 	ret = meizu_m2582_prepare_fdt(firmware, m2582_builtin_dtb,
-					m2582_fdt, sizeof(m2582_fdt));
+				      m2582_fdt, sizeof(m2582_fdt));
 
 	if (ret) {
 		/*
 		 * Do not hang here: with no console a rejected handoff is
-		 * invisible. Flag it so the beacon shows a black screen and
-		 * let the kernel continue on the firmware DT.
+		 * invisible, so keep running on the firmware DT.
 		 */
 		pr_crit("M2582: embedded DTB import failed: %s\n", fdt_strerror(ret));
-		meizu_m2582_fdt_import_failed = true;
 		return NULL;
 	}
 	pr_info("M2582: embedded mainline DTB; imported firmware RAM/reservations\n");

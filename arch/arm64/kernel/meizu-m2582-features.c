@@ -1,38 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * M2582: one boot-time switch per bring-up subsystem.
+ * Turn subsystems of this board off before the device tree is populated.
  *
- * This board is adapted one peripheral at a time, and the failure mode of a
- * half-adapted peripheral is not a failed probe: it is a wrong serial-engine
- * protocol (touch, Bluetooth), a firmware the kernel cannot reach (ADSP), or a
- * bus transaction that never completes (the GPU GMU, the TCSR clock
- * controller).  A machine that does not finish booting cannot be bisected from
- * the inside, and reflashing a kernel per subsystem to find that out is slow
- * enough that nobody does it properly.
- *
- * So each device node that belongs to one of these subsystems carries
- *
- *	m2582,feature = "<name>";
- *
- * and this runs before the device tree is populated, turning the ones that are
- * not wanted off:
+ * Every device node of a subsystem carries m2582,feature = "<name>"; this gate
+ * runs before of_platform_default_populate() and writes status = "disabled" on
+ * the nodes it was asked to leave out:
  *
  *	m2582.features=adsp,touch	only these are probed
- *	m2582.features=			none of them are (a safe boot)
  *	m2582.disable=wifi,bt		all but these
  *
- * "off" is implemented by writing status = "disabled", which is the device
- * tree's own mechanism: of_platform_default_populate() then simply never
- * creates the device, so no driver's probe runs and no register is touched.
- * A feature whose node the board already leaves disabled stays disabled either
- * way -- the gate only ever turns things off, never on.
- *
- * The decision is logged one line per feature and can be read back from
- * /proc/m2582_features, because the interesting case (a subsystem that is
- * silently absent) looks exactly like a subsystem that was gated off.
- *
- * This is bring-up scaffolding, not a binding: once every subsystem is
- * adapted, the property, this file and its Kconfig symbol all go away.
+ * The gate only ever turns things off.  This is bring-up scaffolding: once
+ * every subsystem is adapted, the property, this file and its Kconfig symbol
+ * go away.
  */
 #ifdef M2582_FEATURES_HOST_TEST
 #include <stdbool.h>
@@ -155,8 +134,6 @@ bool m2582_feature_opt_out(const char *name)
 static char m2582_features_copy[M2582_FEATURE_LIST_MAX] __ro_after_init;
 static char m2582_disable_copy[M2582_FEATURE_LIST_MAX] __ro_after_init;
 
-EXPORT_SYMBOL_GPL(m2582_feature_opt_in);
-EXPORT_SYMBOL_GPL(m2582_feature_opt_out);
 
 static int __init m2582_features_setup(char *str)
 {
