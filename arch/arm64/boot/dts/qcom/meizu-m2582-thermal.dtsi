@@ -1,27 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <dt-bindings/thermal/thermal.h>
 /*
- * Meizu 22 (M2582) -- thermal zones.
- *
- * Two independent sensor families.  The TSENS zones are the ones with
- * actuators -- the three cpufreq cooling devices and the GPU's devfreq
- * cooling device:
- *
- *  - SoC TSENS (nodes in tuna.dtsi), which is uncalibrated on this part: the
- *    result register reports deci-Celsius and the vendor's tree claims no
- *    calibration cells, so the generic v2 path is what the phone itself runs.
- *    All 39 sensors are zones, as the vendor has them.
- *
- *  - The PMXR2230, which supplies the CPU rails and protects its own die in
- *    hardware: stage 2 and stage 3 shutdown are armed by default, so it cuts
- *    the rails with Linux out of the loop.  Its zone is a stage indicator
- *    rather than a thermometer, and it cannot drive a cooling device on this
- *    kernel -- see the note in that zone.
- *
- * Actuators: cpufreq-cpu0/-cpu2/-cpu5/-cpu7 for the clusters, devfreq-3d00000.gpu
- * for the GPU, and cpuN-hotplug for the emergency trips.  The board
- * thermistors are not modelled yet, so the vendor's skin-driven ladder has no
- * equivalent here.
+ * Meizu 22 (M2582) -- thermal zones.  TSENS zones carry the actuators:
+ * cpufreq-cpu0/-2/-5/-7, the GPU devfreq device, and cpuN-hotplug for
+ * emergency offline.  This part is uncalibrated (deci-Celsius, no
+ * calibration cells).  The PMXR2230 protects its own die in hardware and
+ * only reports a stage; board thermistors are not modelled yet.
  */
 &spmi_bus {
 	pmxr2230: pmic@1 {
@@ -67,38 +51,22 @@
 			};
 
 			/*
-			 * No cooling map: it cannot bind.  thermal_of.c matches a map
-			 * to a trip through trip->priv, but qcom-spmi-temp-alarm stores
-			 * its own trip index there (THERMAL_INT_TO_TRIP_PRIV, a core
-			 * sanctioned encoding), so every lookup compares a trip node
-			 * against a small integer.  Fixing that is a thermal core change.
-			 * The zone is also not a thermometer: it reports DEFAULT_TEMP
-			 * (37 C) until the PMIC enters a hardware stage.  Stage 2/3
-			 * shutdown still protects the board on its own.
+			 * No cooling map: it cannot bind.  thermal_of.c matches a map to a trip
+			 * through trip->priv, but qcom-spmi-temp-alarm stores its own trip index
+			 * there (THERMAL_INT_TO_TRIP_PRIV), so every lookup compares a trip node
+			 * against an integer -- fixing that is a thermal core change.  The zone is
+			 * also not a thermometer: it reports DEFAULT_TEMP (37 C) until the PMIC
+			 * enters a hardware stage; stage 2/3 still protects the board.
 			 */
 		};
 
 		/*
-		 * CPU sensors, all 17 of them, as the vendor models them.
-		 *
-		 *   tsens0  s1..s3 cpu-2-0-{0,1,2}   s4,s5 cpu-1-0-{0,1}
-		 *           s6,s7 cpu-1-1-{0,1}      s0    aoss-0
-		 *   tsens1  s1,s2 cpuss-0-{0,1}      s3,s4 cpu-1-2-{0,1}
-		 *           s5,s6 cpu-1-3-{0,1}      s7,s8 cpu-1-4-{0,1}
-		 *           s9    cpu-0-0-0          s10   cpu-0-1-0        s0 aoss-1
-		 *
-		 * The five cluster hotspots carry the graded ladder (85 C caps the
-		 * clusters four OPPs down, 95 C may use the whole table).  The other
-		 * twelve only carry the emergency trips: fourteen more copies of the
-		 * ladder would give any single sensor the power to throttle the SoC.
-		 *
-		 * Emergency, per zone, following the vendor's zone-to-CPU mapping:
-		 * 118 C offline that CPU, 120 C offline its policy peers, 125 C
-		 * critical.  The cooling spec is <&cpuN_hotplug 0 1>, deliberately
-		 * not the vendor's 1 1: step_wise releases to an instance's lower
-		 * bound, so 1 1 latches the CPU offline for good.  Zones the vendor
-		 * points at cpu0 use its policy sibling, which the kernel can
-		 * actually offline.
+		 * CPU sensors, all 17, as the vendor models them.  The four policy hotspots
+		 * carry the graded ladder (85 C caps four OPPs, 95 C the whole table); the
+		 * other thirteen carry only emergency trips.  Vendor mapping: 118 C
+		 * offlines that CPU, 120 C its policy peers, 125 C critical.  Cooling spec
+		 * <&cpuN_hotplug 0 1>, not the vendor's 1 1: step_wise releases to the
+		 * lower bound, so 1 1 latches it offline.  cpu0 uses its policy sibling.
 		 */
 		cpu-0-0-0-thermal {
 			polling-delay-passive = <100>;
@@ -654,7 +622,7 @@
 			thermal-sensors = <&tsens1 1>;
 			trips {
 				cpuss_0_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -671,7 +639,7 @@
 			thermal-sensors = <&tsens1 2>;
 			trips {
 				cpuss_0_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -684,13 +652,12 @@
 		};
 
 		/*
-		 * GPU: six sensors (tsens2 s5..s10), as the vendor has them.  The
-		 * vendor's own die controller runs off gpu-2, so a single zone was
-		 * probably not the hot corner.  All six share one cooling device and
-		 * __thermal_cdev_update() keeps the deepest request.
-		 *
-		 * 105 C with the whole OPP table, not the vendor's 0..2: it leaves the
-		 * deep cap to its userspace policy at 45.5 C skin, and we have none.
+		 * GPU: six sensors (tsens2 s5..s10), as the vendor has them.  Its die
+		 * controller runs off gpu-2, so a single zone was probably not the hot
+		 * corner.  All six share one cooling device and __thermal_cdev_update()
+		 * keeps the deepest request.  95 C with the whole OPP table, not the
+		 * vendor's 0..2: it leaves the deep cap to a userspace policy at 45.5 C
+		 * skin, and there is no such policy here.
 		 */
 
 		gpu-0-thermal {
@@ -698,7 +665,7 @@
 			thermal-sensors = <&tsens2 5>;
 			trips {
 				gpu_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -721,7 +688,7 @@
 			thermal-sensors = <&tsens2 6>;
 			trips {
 				gpu_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -744,7 +711,7 @@
 			thermal-sensors = <&tsens2 7>;
 			trips {
 				gpu_2_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -767,7 +734,7 @@
 			thermal-sensors = <&tsens2 8>;
 			trips {
 				gpu_3_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -790,7 +757,7 @@
 			thermal-sensors = <&tsens2 9>;
 			trips {
 				gpu_4_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -813,7 +780,7 @@
 			thermal-sensors = <&tsens2 10>;
 			trips {
 				gpu_5_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -831,14 +798,11 @@
 			};
 		};
 		/*
-		 * The remaining TSENS sensors: always-on island, camera ISP, Venus
-		 * video, DDR controller, the two NSP clusters and the modem
-		 * subsystem.
-		 *
-		 * Monitoring only.  None of these has an actuator in mainline --
-		 * the vendor drives DDR DVFS and the NSP clocks from here -- so
-		 * they carry no cooling map and the PMIC's stage 2/3 shutdown is
-		 * their only backstop.
+		 * The remaining TSENS sensors: always-on island, camera ISP, Venus video,
+		 * DDR controller, the two NSP clusters and the modem subsystem.
+		 * Monitoring only -- none has an actuator in mainline (the vendor drives
+		 * DDR DVFS and the NSP clocks from here), so they carry no cooling map and
+		 * the PMIC's stage 2/3 shutdown is their only backstop.
 		 */
 			/* always-on island */
 		aoss-0-thermal {
@@ -846,7 +810,7 @@
 			thermal-sensors = <&tsens0 0>;
 			trips {
 				aoss_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -863,7 +827,7 @@
 			thermal-sensors = <&tsens1 0>;
 			trips {
 				aoss_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -880,7 +844,7 @@
 			thermal-sensors = <&tsens2 0>;
 			trips {
 				aoss_2_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -897,7 +861,7 @@
 			thermal-sensors = <&tsens3 0>;
 			trips {
 				aoss_3_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -915,7 +879,7 @@
 			thermal-sensors = <&tsens2 1>;
 			trips {
 				camera_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -932,7 +896,7 @@
 			thermal-sensors = <&tsens2 2>;
 			trips {
 				camera_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -950,7 +914,7 @@
 			thermal-sensors = <&tsens2 3>;
 			trips {
 				video_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -968,7 +932,7 @@
 			thermal-sensors = <&tsens2 4>;
 			trips {
 				ddr_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -986,7 +950,7 @@
 			thermal-sensors = <&tsens2 11>;
 			trips {
 				nsphvx_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1003,7 +967,7 @@
 			thermal-sensors = <&tsens2 12>;
 			trips {
 				nsphvx_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1021,7 +985,7 @@
 			thermal-sensors = <&tsens2 13>;
 			trips {
 				nsphmx_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1038,7 +1002,7 @@
 			thermal-sensors = <&tsens2 14>;
 			trips {
 				nsphmx_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1056,7 +1020,7 @@
 			thermal-sensors = <&tsens3 1>;
 			trips {
 				mdmss_0_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1073,7 +1037,7 @@
 			thermal-sensors = <&tsens3 2>;
 			trips {
 				mdmss_1_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1090,7 +1054,7 @@
 			thermal-sensors = <&tsens3 3>;
 			trips {
 				mdmss_2_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
@@ -1107,7 +1071,7 @@
 			thermal-sensors = <&tsens3 4>;
 			trips {
 				mdmss_3_alert: trip-point0 {
-					temperature = <105000>;
+					temperature = <95000>;
 					hysteresis = <5000>;
 					type = "passive";
 				};
