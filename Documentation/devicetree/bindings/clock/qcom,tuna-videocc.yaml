@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/qcom,tuna-videocc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SM8735 (Tuna) Video Clock & Reset Controller
+
+maintainers:
+  - Taniya Das <quic_tdas@quicinc.com>
+
+description:
+  The video clock control module on Qualcomm SM8735 (Tuna) provides the video
+  clocks, resets and power domains.  It has four clock inputs (three board
+  references plus the GCC video AHB clock), one more than the older SoCs the
+  generic videocc binding covers.
+
+properties:
+  compatible:
+    const: qcom,tuna-videocc
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: Board XO source
+      - description: Board active XO source
+      - description: Sleep clock source
+      - description: Video AHB clock from GCC
+
+  clock-names:
+    items:
+      - const: bi_tcxo
+      - const: bi_tcxo_ao
+      - const: sleep_clk
+      - const: iface
+
+  power-domains:
+    minItems: 1
+    maxItems: 2
+
+  required-opps:
+    minItems: 1
+    maxItems: 2
+
+  '#clock-cells':
+    const: 1
+
+  '#reset-cells':
+    const: 1
+
+  '#power-domain-cells':
+    const: 1
+
+  m2582,feature:
+    $ref: /schemas/types.yaml#/definitions/string
+    description:
+      Board feature gate name; m2582.features= keeps the matching DT nodes out
+      of the boot.
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - '#clock-cells'
+  - '#reset-cells'
+  - '#power-domain-cells'
+
+additionalProperties: false
