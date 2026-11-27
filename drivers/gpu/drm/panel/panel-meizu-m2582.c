@@ -1680,12 +1680,13 @@ static int m2582_probe(struct mipi_dsi_device *dsi)
 	ctx->min_hz = 30;
 
 	/*
-	 * Adaptive refresh is opt-in (m2582.features=ltpo).  The floor comes
-	 * from the backlight level, which is where the vendor takes it from;
-	 * 30 Hz at the dim end keeps the panel out of the family's lowest step
-	 * where the vendor also refuses to go.
+	 * Adaptive refresh is what the factory drives, so it is on by default;
+	 * m2582.disable=ltpo keeps a fixed rate where an experiment needs one.
+	 * The floor comes from the backlight level, which is where the vendor
+	 * takes it from; 30 Hz at the dim end keeps the panel out of the
+	 * family's lowest step where the vendor also refuses to go.
 	 */
-	ctx->ltpo_enabled = m2582_feature_opt_in("ltpo");
+	ctx->ltpo_enabled = !m2582_feature_opt_out("ltpo");
 
 	drm_panel_add(&ctx->panel);
 
