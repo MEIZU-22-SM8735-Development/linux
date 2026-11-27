@@ -4242,6 +4242,10 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	unsigned int val;
 	int ret;
 
+	/* The USB PCS is held in reset while all four lanes carry DP. */
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
+		return 0;
+
 	qmp_configure(qmp->dev, serdes, cfg->serdes_tbl, cfg->serdes_tbl_num);
 
 	/* Tx, Rx, and PCS configurations */
@@ -4278,20 +4282,9 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	status = pcs + cfg->regs[QPHY_PCS_STATUS];
 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
 			PHY_INIT_COMPLETE_TIMEOUT);
-	if (ret) {
-		dev_err(qmp->dev, "phy initialization timed-out\n");
-		/*
-		 * Do not probe these registers with a writel() of a test value
-		 * to settle how wide they are: writing a register whose
-		 * meaning is unknown takes the board down.
-		 */
-		goto err_disable_pipe_clk;
-	}
-
-	return 0;
-
-err_disable_pipe_clk:
-	clk_disable_unprepare(qmp->pipe_clk);
+	if (ret)
+		dev_err(qmp->dev, "USB PHY initialization timed out (mode %d, PCS %#x)\n",
+			qmp->qmpphy_mode, val);
 
 	return ret;
 }
@@ -4300,6 +4293,9 @@ static int qmp_combo_usb_power_off(struct phy *phy)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
+		return 0;
 
 	/* PHY reset */
 	qphy_setbits(qmp->pcs, cfg->regs[QPHY_SW_RESET], SW_RESET);
@@ -4329,6 +4325,7 @@ static int qmp_combo_usb_init(struct phy *phy)
 
 	ret = qmp_combo_usb_power_on(phy);
 	if (ret) {
+		qmp_combo_usb_power_off(phy);
 		qmp_combo_com_exit(qmp, false);
 		goto out_unlock;
 	}
@@ -4880,8 +4877,6 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	dev_dbg(qmp->dev, "typec_mux_set: switching from qmpphy mode %d to %d\n",
 		qmp->qmpphy_mode, new_mode);
 
-	qmp->qmpphy_mode = new_mode;
-
 	if (qmp->init_count) {
 		if (qmp->usb_init_count)
 			qmp_combo_usb_power_off(qmp->usb_phy);
@@ -4890,25 +4885,18 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 			writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
 
 		qmp_combo_com_exit(qmp, true);
+		qmp->qmpphy_mode = new_mode;
 
 		/* Now everything's powered down, power up the right PHYs */
 		qmp_combo_com_init(qmp, true);
 
-		if (new_mode == QMPPHY_MODE_DP_ONLY) {
-			if (qmp->usb_init_count)
-				qmp->usb_init_count--;
-		}
-
-		if (new_mode == QMPPHY_MODE_USB3DP || new_mode == QMPPHY_MODE_USB3_ONLY) {
+		if (qmp->usb_init_count)
 			qmp_combo_usb_power_on(qmp->usb_phy);
-			if (!qmp->usb_init_count)
-				qmp->usb_init_count++;
-		}
 
-		if (new_mode == QMPPHY_MODE_DP_ONLY || new_mode == QMPPHY_MODE_USB3DP) {
-			if (qmp->dp_init_count)
-				cfg->dp_aux_init(qmp);
-		}
+		if (new_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_init_count)
+			cfg->dp_aux_init(qmp);
+	} else {
+		qmp->qmpphy_mode = new_mode;
 	}
 
 	return 0;
