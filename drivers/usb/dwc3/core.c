@@ -167,7 +167,11 @@ static void __dwc3_set_mode(struct work_struct *work)
 	desired_dr_role = dwc->desired_dr_role;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
-	pm_runtime_get_sync(dwc->dev);
+	ret = pm_runtime_resume_and_get(dwc->dev);
+	if (ret < 0) {
+		dev_err(dwc->dev, "failed to resume for role switch: %d\n", ret);
+		goto unlock;
+	}
 
 	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
 		dwc3_otg_update(dwc, 0);
@@ -272,6 +276,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 out:
 	pm_runtime_mark_last_busy(dwc->dev);
 	pm_runtime_put_autosuspend(dwc->dev);
+unlock:
 	mutex_unlock(&dwc->mutex);
 }
 
@@ -1330,11 +1335,7 @@ static int dwc3_core_init(struct dwc3 *dwc)
 		goto err_exit_ulpi;
 
 	/*
-	 * M2582: power the PHYs on before the core soft reset. The USB3 QMP PHY
-	 * only starts its PIPE clock in phy_power_on(), and this core will not
-	 * complete DCTL.CSFTRST until that clock is toggling, so the vendor
-	 * order (reset first, power_on afterwards) cannot work here.
-	 * phy_power_on() is reference-counted, so the later call is harmless.
+	 * The M2582 core needs the PHYs powered before DCTL.CSFTRST.
 	 */
 	ret = dwc3_phy_power_on(dwc);
 	if (ret)
@@ -1342,7 +1343,7 @@ static int dwc3_core_init(struct dwc3 *dwc)
 
 	ret = dwc3_core_soft_reset(dwc);
 	if (ret)
-		goto err_exit_phy;
+		goto err_power_off_phy;
 
 	dwc3_core_setup_global_control(dwc);
 	dwc3_core_num_eps(dwc);
@@ -1357,10 +1358,6 @@ static int dwc3_core_init(struct dwc3 *dwc)
 	dwc3_ref_clk_period(dwc);
 
 	dwc3_set_incr_burst_type(dwc);
-
-	ret = dwc3_phy_power_on(dwc);
-	if (ret)
-		goto err_exit_phy;
 
 	ret = dwc3_event_buffers_setup(dwc);
 	if (ret) {

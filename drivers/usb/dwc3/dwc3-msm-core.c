@@ -46,6 +46,8 @@
 #include <linux/usb/redriver.h>
 #include <linux/usb/composite.h>
 #include <linux/usb/repeater.h>
+#include <linux/usb/typec_dp.h>
+#include <linux/usb/typec_mux.h>
 
 #include <linux/clk/qcom.h>
 #include <linux/gpio.h>
@@ -624,6 +626,7 @@ struct dwc3_msm {
 
 	struct usb_role_switch *role_switch;
 	struct usb_role_switch *dwc3_drd_sw;
+	bool			typec_dp_only;
 	bool			ss_release_called;
 	int			orientation_override;
 
@@ -3183,20 +3186,23 @@ static void dwc3_gsi_event_buf_alloc(struct dwc3 *dwc)
 
 static void dwc3_msm_switch_utmi(struct dwc3_msm *mdwc, int enable)
 {
+	u32 mask = PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW;
 	u32 reg;
 
-	dwc3_msm_write_reg(mdwc->base, QSCRATCH_GENERAL_CFG,
-		dwc3_msm_read_reg(mdwc->base,
-		QSCRATCH_GENERAL_CFG)
-		| PIPE_UTMI_CLK_DIS);
+	enable = enable || READ_ONCE(mdwc->typec_dp_only);
+	reg = dwc3_msm_read_reg(mdwc->base, QSCRATCH_GENERAL_CFG);
+	if ((reg & mask) == (enable ? mask : 0))
+		return;
+
+	dwc3_msm_write_reg(mdwc->base, QSCRATCH_GENERAL_CFG, reg | PIPE_UTMI_CLK_DIS);
 
 	udelay(5);
 
 	reg = dwc3_msm_read_reg(mdwc->base, QSCRATCH_GENERAL_CFG);
 	if (enable)
-		reg |= (PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+		reg |= mask;
 	else
-		reg &= ~(PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+		reg &= ~mask;
 	dwc3_msm_write_reg(mdwc->base, QSCRATCH_GENERAL_CFG, reg);
 
 	udelay(5);
@@ -3209,13 +3215,61 @@ static void dwc3_msm_switch_utmi(struct dwc3_msm *mdwc, int enable)
 
 static void dwc3_msm_set_clk_sel(struct dwc3_msm *mdwc)
 {
+	enum usb_device_speed speed = dwc3_msm_get_max_speed(mdwc);
+	bool hs_only = speed == USB_SPEED_HIGH || speed == USB_SPEED_FULL;
+
 	/*
 	 * Below sequence is used when controller is working without
 	 * having ssphy and only USB high/full speed is supported.
 	 */
-	if (dwc3_msm_get_max_speed(mdwc) == USB_SPEED_HIGH ||
-				dwc3_msm_get_max_speed(mdwc) == USB_SPEED_FULL)
-		dwc3_msm_switch_utmi(mdwc, 1);
+	if (hs_only || device_property_read_bool(mdwc->dev, "mode-switch"))
+		dwc3_msm_switch_utmi(mdwc, hs_only);
+}
+
+static int dwc3_msm_typec_mux_set(struct typec_mux_dev *mux,
+				 struct typec_mux_state *state)
+{
+	struct dwc3_msm *mdwc = typec_mux_get_drvdata(mux);
+	bool dp_only;
+
+	dp_only = state->alt && state->alt->svid == USB_TYPEC_DP_SID &&
+		  (state->mode == TYPEC_DP_STATE_C || state->mode == TYPEC_DP_STATE_E);
+
+	guard(mutex)(&mdwc->suspend_resume_mutex);
+	if (dp_only == mdwc->typec_dp_only)
+		return 0;
+
+	WRITE_ONCE(mdwc->typec_dp_only, dp_only);
+	/* Four-lane DP leaves DWC3 without the SuperSpeed clock. */
+	if (!atomic_read(&mdwc->in_lpm))
+		dwc3_msm_set_clk_sel(mdwc);
+
+	return 0;
+}
+
+static void dwc3_msm_typec_mux_unregister(void *mux)
+{
+	typec_mux_unregister(mux);
+}
+
+static int dwc3_msm_typec_mux_register(struct dwc3_msm *mdwc)
+{
+	struct typec_mux_desc desc = {
+		.fwnode = dev_fwnode(mdwc->dev),
+		.set = dwc3_msm_typec_mux_set,
+		.drvdata = mdwc,
+	};
+	struct typec_mux_dev *mux;
+
+	if (!IS_REACHABLE(CONFIG_TYPEC) ||
+	    !device_property_read_bool(mdwc->dev, "mode-switch"))
+		return 0;
+
+	mux = typec_mux_register(mdwc->dev, &desc);
+	if (IS_ERR(mux))
+		return PTR_ERR(mux);
+
+	return devm_add_action_or_reset(mdwc->dev, dwc3_msm_typec_mux_unregister, mux);
 }
 
 static void *gadget_get_drvdata(struct usb_gadget *g)
@@ -6558,6 +6612,10 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	mutex_init(&mdwc->suspend_resume_mutex);
 	mutex_init(&mdwc->role_switch_mutex);
 
+	ret = dwc3_msm_typec_mux_register(mdwc);
+	if (ret)
+		goto put_dwc3;
+
 	if (of_property_read_bool(node, "usb-role-switch")) {
 		struct usb_role_switch_desc role_desc = {
 			.set = dwc3_msm_usb_role_switch_set_role,
@@ -6716,6 +6774,7 @@ static int dwc3_msm_host_ss_powerdown(struct dwc3_msm *mdwc)
 	u32 reg;
 
 	if (mdwc->disable_host_ssphy_powerdown || mdwc->dp_state ||
+		READ_ONCE(mdwc->typec_dp_only) ||
 		dwc3_msm_get_max_speed(mdwc) < USB_SPEED_SUPER)
 		return 0;
 
@@ -6988,6 +7047,18 @@ static void msm_dwc3_perf_vote_enable(struct dwc3_msm *mdwc, bool enable)
 	}
 }
 
+static int dwc3_msm_resume_core(struct dwc3 *dwc)
+{
+	int ret;
+
+	ret = pm_runtime_resume_and_get(dwc->dev);
+	/* A failed core resume unwound its resources. Allow the next attach. */
+	if (ret < 0 && pm_runtime_status_suspended(dwc->dev))
+		pm_runtime_set_suspended(dwc->dev);
+
+	return ret;
+}
+
 /**
  * dwc3_otg_start_host -  helper function for starting/stopping the host
  * controller driver.
@@ -7032,6 +7103,10 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		}
 		dbg_event(0xFF, "StrtHost gync",
 			atomic_read(&mdwc->dev->power.usage_count));
+		ret = dwc3_msm_resume_core(dwc);
+		if (ret < 0)
+			goto err_host_glue;
+
 		clk_set_rate(mdwc->core_clk, mdwc->core_clk_rate);
 
 		usb_redriver_notify_connect(mdwc->redriver,
@@ -7083,9 +7158,15 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			dwc3_msm_write_reg_field(mdwc->base, DWC3_GUCTL1,
 						DWC3_GUCTL1_RESUME_OPMODE_HS_HOST, 1);
 
-		usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_HOST);
+		ret = usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_HOST);
 		if (dwc->dr_mode == USB_DR_MODE_OTG)
 			flush_work(&dwc->drd_work);
+		if (ret || !dwc->xhci || !dwc->xhci->dev.driver) {
+			if (!ret)
+				ret = -ENODEV;
+			goto err_host_switch;
+		}
+
 		dwc3_msm_override_pm_ops(&dwc->xhci->dev, mdwc->xhci_pm_ops, true);
 		mdwc->in_host_mode = true;
 		pm_runtime_use_autosuspend(&dwc->xhci->dev);
@@ -7125,6 +7206,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		/* xHCI should have incremented child count as necessary */
 		dbg_event(0xFF, "StrtHost psync",
 			atomic_read(&mdwc->dev->power.usage_count));
+		pm_runtime_put_autosuspend(dwc->dev);
 		pm_runtime_mark_last_busy(mdwc->dev);
 		pm_runtime_put_sync_autosuspend(mdwc->dev);
 	} else {
@@ -7197,6 +7279,27 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	}
 
 	return 0;
+
+err_host_switch:
+	usb_unregister_notify(&mdwc->host_nb);
+	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	if (mdwc->ss_phy->flags & PHY_HOST_MODE) {
+		usb_phy_notify_disconnect(mdwc->ss_phy, USB_SPEED_SUPER);
+		mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
+	}
+	usb_redriver_notify_disconnect(mdwc->redriver);
+	usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_DEVICE);
+	if (dwc->dr_mode == USB_DR_MODE_OTG)
+		flush_work(&dwc->drd_work);
+	pm_runtime_put_autosuspend(dwc->dev);
+err_host_glue:
+	if (mdwc->wcd_usbss)
+		wcd_usbss_switch_update(WCD_USBSS_USB, WCD_USBSS_CABLE_DISCONNECT);
+	mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
+	vbus_regulator_toggle(mdwc, false);
+	pm_runtime_put_sync(mdwc->dev);
+
+	return ret;
 }
 
 static void dwc3_override_vbus_status(struct dwc3_msm *mdwc, bool vbus_present)
@@ -7248,10 +7351,15 @@ static int dwc3_otg_start_peripheral(struct dwc3_msm *mdwc, int on)
 	if (on) {
 		dev_dbg(mdwc->dev, "%s: turn on gadget\n", __func__);
 
+		ret = dwc3_msm_resume_core(dwc);
+		if (ret < 0) {
+			pm_runtime_put_sync(mdwc->dev);
+			return ret;
+		}
+
 		if (mdwc->wcd_usbss)
 			wcd_usbss_switch_update(WCD_USBSS_USB, WCD_USBSS_CABLE_CONNECT);
 
-		pm_runtime_get_sync(&mdwc->dwc3->dev);
 		/*
 		 * Ensure DWC3 DRD switch routine is complete before continuing.
 		 * The DWC3 DRD sequence will execute a global and core soft
@@ -7505,7 +7613,12 @@ static void dwc3_otg_sm_work(struct work_struct *w)
 			}
 			dbg_event(0xFF, "BIDLE gsync",
 				atomic_read(&mdwc->dev->power.usage_count));
-			dwc3_otg_start_peripheral(mdwc, 1);
+			ret = dwc3_otg_start_peripheral(mdwc, 1);
+			if (ret) {
+				dev_err(mdwc->dev, "unable to start peripheral: %d\n", ret);
+				pm_runtime_put_sync_suspend(mdwc->dev);
+				break;
+			}
 			mdwc->drd_state = DRD_STATE_PERIPHERAL;
 			work = true;
 		}

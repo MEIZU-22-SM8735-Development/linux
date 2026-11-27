@@ -34,6 +34,8 @@
  * (CONFIG_USB_ROLE_SWITCH is off), it is here to complete the connector.
  */
 &usb {
+	mode-switch;
+
 	port {
 		usb_dwc3_hs: endpoint {
 			remote-endpoint = <&pmic_glink_hs_in>;
