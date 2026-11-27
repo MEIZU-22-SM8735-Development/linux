@@ -22,6 +22,8 @@
 #include <linux/string.h>
 #include <linux/timer.h>
 
+#include <asm/meizu-m2582-halt.h>
+
 static const char *halt_at __ro_after_init;
 static unsigned int halt_ms __ro_after_init;
 static bool halted;
@@ -67,10 +69,7 @@ static void m2582_freeze(const char *where)
 		mdelay(1000);
 }
 
-/**
- * meizu_m2582_halt() - freeze the machine if this checkpoint was selected
- * @where: checkpoint name, matched against meizu.halt_at=
- *
+/*
  * Safe to call from any context, including a driver probe.  Deliberately not
  * a notifier or a hook: the point is that a normal call site names itself.
  */
@@ -81,7 +80,6 @@ void meizu_m2582_halt(const char *where)
 
 	m2582_freeze(where);
 }
-EXPORT_SYMBOL_GPL(meizu_m2582_halt);
 
 static struct timer_list m2582_halt_timer;
 
