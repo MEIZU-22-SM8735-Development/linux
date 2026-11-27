@@ -7968,10 +7968,9 @@ static void __exit dwc3_msm_exit(void)
 module_exit(dwc3_msm_exit);
 
 /*
- * M2582: the vendor keeps these four in dwc3-msm-ops.c, which is the Android
- * kprobe USB-state reporter and is not built here (it depends on
- * CONFIG_ANDROID_USB_CONFIGFS_UEVENT, which mainline does not have). They are
- * only wired into dev_pm_ops, so returning "no objection" is correct.
+ * M2582: the vendor keeps these four in its kprobe USB-state reporter, which
+ * needs CONFIG_ANDROID_USB_CONFIGFS_UEVENT and is not part of this tree. They
+ * are only wired into dev_pm_ops, so returning "no objection" is correct.
  */
 #ifndef CONFIG_PM_SLEEP
 static void dwc3_host_complete(struct device *dev) { }

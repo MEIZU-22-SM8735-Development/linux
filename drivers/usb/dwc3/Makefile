@@ -33,9 +33,8 @@ endif
 
 # M2582 bring-up: the vendor dwc3-msm glue replaces mainline's dwc3-qcom here.
 # It performs the clock/reset/DBM sequence that lets this core's DCTL.CSFTRST
-# actually clear.
+# actually clear.  debug_ipc.o is kept for its IPC log helpers; the vendor's
+# kprobe USB-state reporter needs CONFIG_ANDROID_USB_CONFIGFS_UEVENT and is
+# not part of this build.
 obj-$(CONFIG_USB_DWC3_MSM)	+= dwc3-msm.o
-# debug_ipc.o kept for the IPC log helpers; dwc3-msm-ops.o is the Android
-# kprobe USB-state reporter and depends on CONFIG_ANDROID_USB_CONFIGFS_UEVENT,
-# which mainline does not have. It is not needed for CDC ACM.
 dwc3-msm-y				:= dwc3-msm-core.o debug_ipc.o dwc3-msm-m2582-stubs.o

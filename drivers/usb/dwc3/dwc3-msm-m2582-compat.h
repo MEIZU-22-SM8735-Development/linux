@@ -45,9 +45,9 @@ static inline int wcd_usbss_dpdm_switch_update(bool a, bool b) { return 0; }
 
 /*
  * No-op replacements for the two entry points dwc3-msm-core.c calls that live
- * in the vendor's dwc3-msm-ops.c, the kprobe-based USB state reporter. That
- * file is not built here because it needs CONFIG_ANDROID_USB_CONFIGFS_UEVENT,
- * which mainline does not provide; dwc3-msm-m2582-stubs.c supplies the bodies.
+ * in the vendor's kprobe-based USB state reporter. That reporter needs
+ * CONFIG_ANDROID_USB_CONFIGFS_UEVENT and is not part of this tree;
+ * dwc3-msm-m2582-stubs.c supplies the bodies.
  */
 int dwc3_msm_kretprobe_init(void);
 void dwc3_msm_kretprobe_exit(void);
