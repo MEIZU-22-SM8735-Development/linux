@@ -511,10 +511,12 @@ config ARM64_MEIZU_M2582_MARKER
 	bool
 	depends on ARCH_QCOM && OF
 	default y
-	select CRC32
 	help
-	  Write phase and CRC markers to the unused tail of the firmware ramoops
-	  reservation during early boot and controlled reboot diagnostics.
+	  Import the firmware DT into the built-in board DT (RAM banks and
+	  reservations) and paint early boot progress on the bootloader's splash
+	  buffer.  The name predates the splash console: the cross-reboot marker
+	  it was originally added for has been removed, since this board clears
+	  that memory on every boot.
 
 config ARM64_MEIZU_M2582_FEATURES
 	bool

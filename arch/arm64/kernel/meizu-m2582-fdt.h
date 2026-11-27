@@ -10,8 +10,6 @@ extern const unsigned char __dtb_meizu_m2582_begin[];
 #endif
 void * __init meizu_m2582_embedded_dtb(int *size);
 void * __init meizu_m2582_fixup_fdt(const void *firmware);
-void meizu_m2582_marker_write(u32 phase);
-void __init meizu_m2582_marker_early(void);
 /* Driver-free boot progress beacon painted on the bootloader splash buffer. */
 void __init meizu_m2582_splash_early(void);
 void __init meizu_m2582_splash_console(void);

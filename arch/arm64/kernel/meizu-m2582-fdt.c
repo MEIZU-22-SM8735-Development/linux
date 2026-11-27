@@ -18,14 +18,10 @@
 #include <linux/array_size.h>
 #include <linux/cacheflush.h>
 #include <linux/console.h>
-#include <linux/crc32.h>
 #include <linux/font.h>
 #include <linux/io.h>
 #include <linux/memblock.h>
 #include <linux/memremap.h>
-#include <linux/proc_fs.h>
-#include <linux/reboot.h>
-#include <linux/seq_file.h>
 #include <linux/string.h>
 #include <asm/sections.h>
 #endif
@@ -33,149 +29,6 @@
 
 #ifndef M2582_FDT_HOST_TEST
 #define M2582_RAMOOPS_PHYS		0xbffbff000ULL
-#define M2582_MARKER_PHYS		(M2582_RAMOOPS_PHYS + 0x3ff000)
-#define M2582_MARKER_SIZE		0x1000
-#define M2582_MARKER_MAGIC		0x4d32524d
-#define M2582_MARKER_VERSION		1
-
-struct m2582_marker {
-	__le32 magic;
-	__le16 version;
-	__le16 header_size;
-	__le32 phase;
-	__le32 sequence;
-	__le64 phys;
-	__le32 length;
-	__le32 crc32;
-	__le64 kernel_text;
-	__le64 kernel_image;
-	__le64 dtb_phys;
-	__le32 dtb_size;
-	__le32 reserved;
-	u8 padding[16];
-} __packed;
-
-static u32 m2582_marker_sequence;
-static struct m2582_marker m2582_previous_marker;
-static bool m2582_previous_valid;
-
-static void __init __maybe_unused m2582_marker_read_previous(void)
-{
-	struct m2582_marker marker;
-	void *mapped;
-	u32 crc;
-
-	mapped = early_memremap(M2582_MARKER_PHYS, M2582_MARKER_SIZE);
-	if (!mapped)
-		return;
-	memcpy(&marker, mapped, sizeof(marker));
-	early_memunmap(mapped, M2582_MARKER_SIZE);
-	if (le32_to_cpu(marker.magic) != M2582_MARKER_MAGIC ||
-	    le16_to_cpu(marker.version) != M2582_MARKER_VERSION ||
-	    le16_to_cpu(marker.header_size) != sizeof(marker) ||
-	    le64_to_cpu(marker.phys) != M2582_MARKER_PHYS ||
-	    le32_to_cpu(marker.length) != sizeof(marker))
-		return;
-	crc = crc32_le(~0, (u8 *)&marker, offsetof(struct m2582_marker, crc32));
-	if (crc != le32_to_cpu(marker.crc32))
-		return;
-	m2582_previous_marker = marker;
-	m2582_previous_valid = true;
-	m2582_marker_sequence = le32_to_cpu(marker.sequence);
-}
-
-static void m2582_marker_fill(struct m2582_marker *marker, u32 phase)
-{
-	*marker = (struct m2582_marker) {
-		.magic = cpu_to_le32(M2582_MARKER_MAGIC),
-		.version = cpu_to_le16(M2582_MARKER_VERSION),
-		.header_size = cpu_to_le16(sizeof(*marker)),
-		.phase = cpu_to_le32(phase),
-		.sequence = cpu_to_le32(++m2582_marker_sequence),
-		.phys = cpu_to_le64(M2582_MARKER_PHYS),
-		.length = cpu_to_le32(sizeof(*marker)),
-		.kernel_text = cpu_to_le64((u64)(uintptr_t)_text),
-		.kernel_image = cpu_to_le64((u64)(__bss_stop - _text)),
-		.dtb_phys = cpu_to_le64(0),
-		.dtb_size = cpu_to_le32(0),
-	};
-	marker->crc32 = cpu_to_le32(crc32_le(~0, (u8 *)marker,
-					     offsetof(struct m2582_marker, crc32)));
-}
-
-static void m2582_marker_store(void *mapped, const struct m2582_marker *marker)
-{
-	memcpy(mapped, marker, sizeof(*marker));
-	/*
-	 * Flush through the mapping we already hold. arch_sync_dma_for_device()
-	 * would call phys_to_virt() on the raw physical address, and before
-	 * paging_init() the linear map does not exist yet, so that cache
-	 * maintenance runs on an unmapped address and can abort the kernel.
-	 */
-	dcache_clean_poc((unsigned long)mapped,
-			 (unsigned long)mapped + sizeof(*marker));
-}
-
-static void m2582_marker_write_internal(u32 phase)
-{
-	struct m2582_marker marker;
-	void *mapped = memremap(M2582_MARKER_PHYS, M2582_MARKER_SIZE, MEMREMAP_WB);
-
-	if (!mapped)
-		return;
-	m2582_marker_fill(&marker, phase);
-	m2582_marker_store(mapped, &marker);
-	memunmap(mapped);
-}
-
-void meizu_m2582_marker_write(u32 phase)
-{
-	m2582_marker_write_internal(phase);
-}
-
-void __init meizu_m2582_marker_early(void)
-{
-	/*
-	 * Read the previous boot's marker: this uses early_memremap, so it has
-	 * to run before the early ioremap window is torn down.
-	 */
-	m2582_marker_read_previous();
-}
-
-static int m2582_marker_proc_show(struct seq_file *m, void *v)
-{
-	if (!m2582_previous_valid) {
-		seq_puts(m, "valid=0\n");
-		return 0;
-	}
-	seq_printf(m, "valid=1 phase=%u sequence=%u phys=0x%llx crc=0x%08x\n",
-		   le32_to_cpu(m2582_previous_marker.phase),
-		   le32_to_cpu(m2582_previous_marker.sequence),
-		   le64_to_cpu(m2582_previous_marker.phys),
-		   le32_to_cpu(m2582_previous_marker.crc32));
-	return 0;
-}
-
-static int m2582_marker_reboot(struct notifier_block *nb, unsigned long action,
-			       void *data)
-{
-	meizu_m2582_marker_write(3);
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block __maybe_unused m2582_marker_reboot_nb = {
-	.notifier_call = m2582_marker_reboot,
-	.priority = INT_MAX,
-};
-
-static int __init m2582_marker_late_init(void)
-{
-	meizu_m2582_marker_write(2);
-	proc_create_single("m2582_marker", 0444, NULL, m2582_marker_proc_show);
-	return register_reboot_notifier(&m2582_marker_reboot_nb);
-}
-late_initcall(m2582_marker_late_init);
-
 static int m2582_firmware_ramoops(const void *firmware,
 				  unsigned long long target_base,
 				   unsigned long long *base,
@@ -233,7 +86,7 @@ static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
 	const fdt64_t *reg, *banks;
 	const void *data;
 	const char *name;
-	unsigned long long base, end, start, stop, marker_base, marker_size;
+	unsigned long long base, end, start, stop;
 	unsigned long long firmware_base, firmware_size;
 	int node, source, target, child, memory, len, i, property, ret;
 	int contained = 0;
@@ -278,7 +131,7 @@ static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
 			start = fdt64_to_cpu(banks[i]);
 			stop = start + fdt64_to_cpu(banks[i + 1]);
 			if (base < stop && start < end) {
-				/* The firmware ramoops reservation includes our marker tail. */
+				/* A firmware reservation may cover the node exactly. */
 				if (len == 16 && base == start && end <= stop)
 					child = node;
 				else
@@ -301,63 +154,16 @@ static int __init m2582_copy_ramoops(const void *firmware, const void *built_in,
 			return ret;
 	}
 
-	/* Reserve the tail separately so the early marker is never page-allocated. */
-	source = fdt_path_offset(built_in,
-				 "/reserved-memory/m2582-marker@bffffe000");
-	if (source < 0)
-		return source;
-	reg = fdt_getprop(built_in, source, "reg", &len);
-	if (!reg || len != 16)
-		return -FDT_ERR_BADVALUE;
-	marker_base = fdt64_to_cpu(reg[0]);
-	marker_size = fdt64_to_cpu(reg[1]);
-	if (!marker_size || marker_base != end || marker_base + marker_size <= marker_base)
-		return -FDT_ERR_BADVALUE;
-
-	/* The full marker must remain within the firmware's original ramoops range. */
+	/*
+	 * The firmware allocation has to cover the whole node: ramoops maps it
+	 * before anything else could reserve a hole in it.
+	 */
 	ret = m2582_firmware_ramoops(firmware, base, &firmware_base,
 				     &firmware_size);
-	if (ret || firmware_size < end - base + marker_size)
-		return -FDT_ERR_BADVALUE;
-	if (firmware_base && firmware_base != base)
-		return -FDT_ERR_BADVALUE;
-
-	memory = fdt_node_offset_by_prop_value(out, -1, "device_type", "memory", 7);
-	banks = fdt_getprop(out, memory, "reg", &len);
-	if (!banks || len % 16)
-		return -FDT_ERR_BADVALUE;
-	contained = 0;
-	for (i = 0; i < len / 8; i += 2) {
-		start = fdt64_to_cpu(banks[i]);
-		stop = start + fdt64_to_cpu(banks[i + 1]);
-		if (marker_base >= start && marker_base + marker_size <= stop)
-			contained = 1;
-	}
-	if (!contained)
+	if (ret || (firmware_base && firmware_base != base) ||
+	    firmware_size < end - base)
 		return -FDT_ERR_BADVALUE;
 
-	target = fdt_path_offset(out, "/reserved-memory");
-	fdt_for_each_subnode(node, out, target) {
-		banks = fdt_getprop(out, node, "reg", &len);
-		if (!banks || len % 16)
-			return -FDT_ERR_BADVALUE;
-		for (i = 0; i < len / 8; i += 2) {
-			start = fdt64_to_cpu(banks[i]);
-			stop = start + fdt64_to_cpu(banks[i + 1]);
-			if (marker_base < stop && start < marker_base + marker_size)
-				return -FDT_ERR_BADVALUE;
-		}
-	}
-	name = fdt_get_name(built_in, source, NULL);
-	child = fdt_add_subnode(out, target, name);
-	if (child < 0)
-		return child;
-	reg = fdt_getprop(built_in, source, "reg", &len);
-	ret = fdt_setprop(out, child, "reg", reg, len);
-	if (!ret)
-		ret = fdt_setprop(out, child, "no-map", NULL, 0);
-	if (ret)
-		return ret;
 	return 0;
 }
 
@@ -877,7 +683,6 @@ void * __init meizu_m2582_fixup_fdt(const void *firmware)
 	int ret;
 
 	m2582_splash_locate(firmware);
-	meizu_m2582_marker_early();
 	ret = meizu_m2582_prepare_fdt(firmware, m2582_builtin_dtb,
 				      m2582_fdt, sizeof(m2582_fdt));
 

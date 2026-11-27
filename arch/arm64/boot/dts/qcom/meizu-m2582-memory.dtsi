@@ -38,10 +38,6 @@
 			mem-type = <0>;
 		};
 
-		m2582-marker@bffffe000 {
-			reg = <0x0b 0xffffe000 0x0 0x1000>;
-			no-map;
-		};
 		gunyah-hyp-region@80000000 {
 			reg = <0x0 0x80000000 0x0 0xe00000>;
 			no-map;

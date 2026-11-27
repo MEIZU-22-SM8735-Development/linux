@@ -180,11 +180,6 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
 
-#if defined(CONFIG_ARM64_MEIZU_M2582_MARKER) && \
-	!defined(CONFIG_ARM64_MEIZU_M2582_BUILTIN_DTB)
-	meizu_m2582_marker_early();
-#endif
-
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
 
